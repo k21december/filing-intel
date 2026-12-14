@@ -1,0 +1,16 @@
+# Goal
+
+Build filing-intel in a PRIVATE GitHub repo k21december/filing-intel. Accounts are set up; credentials are ONLY env vars, never commit or print them: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION (us-east-1, IAM user filing-intel-bot, its policy only allows S3 bucket filing-intel-38d1bbd7, Lambda/EventBridge rules/ECR repos/log groups named filing-intel*, IAM roles filing-intel-* passed to Lambda, ce:GetCostAndUsage); SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER (FI_BOT, key-pair auth, private key file at SNOWFLAKE_PRIVATE_KEY_PATH=~/.snowflake/fi_bot_rsa_key.p8, role FI_ROLE, warehouse FI_WH XSMALL auto-suspend 60 with resource monitor FI_MON 10 credits, database FILING_INTEL, account in AWS ca-central-1); HF_TOKEN; KAGGLE_USERNAME, KAGGLE_KEY. AWS CLI at ~/bin/aws. SEC EDGAR: User-Agent 'Krishaan Somwanshi krishaansomwanshi@gmail.com', max 10 requests/s.
+$0 BUDGET. AWS stays on the Free plan: never upgrade the plan, use only Lambda + S3 + ECR + CloudWatch (logs, scheduled rules). No MSK, SageMaker, EC2/GPU, NAT gateways, ECS/Fargate or anything always-on. Training, CUDA work and Kafka never touch AWS (Kaggle GPU and local Docker only).
+AWS MINIMUM USE: run the live EDGAR -> Lambda pipeline only long enough to measure latency (max 3 days), then disable the schedule; re-enable only if Krish asks. Store only 8-K/10-Q text, gzip-compressed. S3 lifecycle rule deletes raw objects after 30 days. One small Lambda container image in ECR; delete old image versions. All resources tagged project=filing-intel.
+SPEND GUARDS: check AWS cost (ce:GetCostAndUsage) once a day, not per phase; if it passes $5 total, stop and ping Krish. Before each phase check Snowflake credits used; if over 8 credits, stop and ping Krish. Snowflake trial ends ~Jan 13 2027: finish Phase 4 well before then and export dbt results to the repo. When the project is done, ask Krish before running make destroy; never run it unasked.
+Phase 1: Redpanda (Kafka API) in local Docker. Producer polls EDGAR current-filings feed every 60s and publishes 8-K/10-Q events; consumer writes raw filings (gzip text) to S3. Terraform for S3/IAM/ECR/Lambda, all tagged, plus a tested `make destroy`.
+Phase 2: fine-tune FinBERT or DistilBERT on 8-K text for (a) event type and (b) YoY EPS direction, using sec-earnings-pipeline labels (/workspace/projects/sec-earnings-pipeline) on its walk-forward split. Train on a Kaggle GPU via the Kaggle API. Report F1/AUC vs XGBoost 0.651 AUC.
+Phase 3: custom CUDA kernel for cosine top-k over filing embeddings, with a correctness test vs torch and a speed benchmark on the Kaggle GPU.
+Phase 4: load scored filings into Snowflake (FI_WH only). dbt staging -> marts (filing_events, daily_signals) with dbt tests.
+Phase 5: inference on AWS Lambda (scheduled, scale to zero). Measure median and p95 EDGAR-publish-to-scored-row latency.
+Phase 6: README with architecture diagram, every number tied to the committed script/result that produced it, plus RESUME_FACTS.md (VERIFIED / UNVERIFIED).
+Every phase needs a check command.
+
+
+Krishaan must be able to explain every design choice in an interview.
