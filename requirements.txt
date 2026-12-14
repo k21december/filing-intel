@@ -1,0 +1,7 @@
+# Direct deps, pinned. Transitive deps resolve from these.
+requests==2.34.2
+confluent-kafka==2.16.2
+boto3==1.45.0
+snowflake-connector-python==5.4.0
+cryptography==51.0.1
+pytest==9.2.0
