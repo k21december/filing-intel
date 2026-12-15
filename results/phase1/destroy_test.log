@@ -1,0 +1,171 @@
+# Real `make destroy` test, Phase 1 (2026-12-15 UTC). Two attempts, both verbatim below.
+# Attempt 1: full stack present; terraform destroy removed Lambda/rule/ECR/log group/policy
+#   but failed deleting the role (bot lacks iam:ListInstanceProfilesForRole), exit 2.
+# Fix (infra/destroy.sh): drop the role from Terraform state, destroy the rest, delete the
+#   empty role with `aws iam delete-role`.
+# Attempt 2: destroy exit 0, CLI shows every resource absent, `make up` recreates them all.
+#   Its BEFORE snapshot shows the Lambda absent because attempt 1 had already deleted it.
+# ---- ATTEMPT 1 ----
+== BEFORE DESTROY ==
+time: 2026-12-15T03:38:22Z
+lambda filing-intel-scorer: present
+rule filing-intel-schedule: present
+ecr filing-intel: present
+role filing-intel-lambda: present
+loggroup /aws/lambda/filing-intel-scorer: present
+bucket filing-intel-38d1bbd7: present
+bucket objects: None
+== RUN make destroy ==
+      - id                  = "filing-intel-schedule" -> null
+      - principal           = "events.amazonaws.com" -> null
+      - region              = "us-east-1" -> null
+      - source_arn          = "arn:aws:events:us-east-1:<account>:rule/filing-intel-schedule" -> null
+      - statement_id        = "filing-intel-schedule" -> null
+        # (2 unchanged attributes hidden)
+    }
+  # terraform_data.log_group will be destroyed
+  - resource "terraform_data" "log_group" {
+      - id     = "498e1bfa-a36d-fcba-c9ed-1f00cef9f3ae" -> null
+      - input  = "/aws/lambda/filing-intel-scorer" -> null
+      - output = "/aws/lambda/filing-intel-scorer" -> null
+    }
+Plan: 0 to add, 0 to change, 10 to destroy.
+Changes to Outputs:
+  - ecr_url = "<account>.dkr.ecr.us-east-1.amazonaws.com/filing-intel" -> null
+aws_ecr_lifecycle_policy.this: Destroying... [id=filing-intel]
+aws_lambda_function_event_invoke_config.scorer[0]: Destroying... [id=filing-intel-scorer]
+aws_lambda_permission.events[0]: Destroying... [id=filing-intel-schedule]
+aws_cloudwatch_event_target.scorer[0]: Destroying... [id=filing-intel-schedule-terraform-20261215033721559200000001]
+aws_cloudwatch_event_target.scorer[0]: Destruction complete after 0s
+aws_lambda_permission.events[0]: Destruction complete after 0s
+aws_cloudwatch_event_rule.schedule: Destroying... [id=filing-intel-schedule]
+aws_ecr_lifecycle_policy.this: Destruction complete after 0s
+aws_lambda_function_event_invoke_config.scorer[0]: Destruction complete after 0s
+aws_lambda_function.scorer[0]: Destroying... [id=filing-intel-scorer]
+aws_cloudwatch_event_rule.schedule: Destruction complete after 0s
+aws_lambda_function.scorer[0]: Destruction complete after 5s
+terraform_data.log_group: Destroying... [id=498e1bfa-a36d-fcba-c9ed-1f00cef9f3ae]
+aws_iam_role_policy.lambda: Destroying... [id=filing-intel-lambda:filing-intel-lambda]
+terraform_data.log_group: Provisioning with 'local-exec'...
+terraform_data.log_group (local-exec): Executing: ["bash" "-c" "aws logs delete-log-group --log-group-name /aws/lambda/filing-intel-scorer 2>/tmp/fi-lg.err || grep -q ResourceNotFound /tmp/fi-lg.err"]
+aws_ecr_repository.this: Destroying... [id=filing-intel]
+aws_iam_role_policy.lambda: Destruction complete after 0s
+aws_iam_role.lambda: Destroying... [id=filing-intel-lambda]
+aws_ecr_repository.this: Destruction complete after 0s
+terraform_data.log_group: Destruction complete after 1s
+Error: deleting IAM Role (filing-intel-lambda): reading IAM Instance Profiles for Role (filing-intel-lambda): operation error IAM: ListInstanceProfilesForRole, https response error StatusCode: 403, RequestID: 0444aadd-d74f-44cc-9e47-edeab0d4e8e7, api error AccessDenied: User: arn:aws:iam::<account>:user/filing-intel-bot is not authorized to perform: iam:ListInstanceProfilesForRole on resource: role filing-intel-lambda because no identity-based policy allows the iam:ListInstanceProfilesForRole action. Go to https://us-east-1.console.aws.amazon.com/iam/home?region=us-east-1#/authorization-details/ezya6dgfeglc04f17im28y7l9 for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: ezya6dgfeglc04f17im28y7l9
+make[1]: *** [Makefile:41: destroy] Error 1
+make[1]: Leaving directory '/workspace/projects/filing-intel'
+MAKE DESTROY EXIT 2
+# ---- ATTEMPT 2 (after the role fix) ----
+== BEFORE DESTROY ==
+time: 2026-12-15T03:40:19Z
+lambda filing-intel-scorer: absent
+rule filing-intel-schedule: present
+ecr filing-intel: present
+role filing-intel-lambda: present
+loggroup /aws/lambda/filing-intel-scorer: present
+bucket filing-intel-38d1bbd7: present
+bucket objects: None
+== RUN make destroy ==
+                    },
+                  - {
+                      - Action   = [
+                          - "s3:GetObject",
+                          - "s3:PutObject",
+                        ]
+                      - Effect   = "Allow"
+                      - Resource = "arn:aws:s3:::filing-intel-38d1bbd7/*"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - role        = "filing-intel-lambda" -> null
+        # (1 unchanged attribute hidden)
+    }
+  # terraform_data.log_group will be destroyed
+  - resource "terraform_data" "log_group" {
+      - id     = "48280308-90d0-0d4c-c0b5-ac0dd81622f9" -> null
+      - input  = "/aws/lambda/filing-intel-scorer" -> null
+      - output = "/aws/lambda/filing-intel-scorer" -> null
+    }
+Plan: 0 to add, 0 to change, 5 to destroy.
+Changes to Outputs:
+  - ecr_url = "<account>.dkr.ecr.us-east-1.amazonaws.com/filing-intel" -> null
+terraform_data.log_group: Destroying... [id=48280308-90d0-0d4c-c0b5-ac0dd81622f9]
+terraform_data.log_group: Provisioning with 'local-exec'...
+terraform_data.log_group (local-exec): Executing: ["bash" "-c" "aws logs delete-log-group --log-group-name /aws/lambda/filing-intel-scorer 2>/tmp/fi-lg.err || grep -q ResourceNotFound /tmp/fi-lg.err"]
+aws_ecr_lifecycle_policy.this: Destroying... [id=filing-intel]
+aws_iam_role_policy.lambda: Destroying... [id=filing-intel-lambda:filing-intel-lambda]
+aws_cloudwatch_event_rule.schedule: Destroying... [id=filing-intel-schedule]
+aws_iam_role_policy.lambda: Destruction complete after 0s
+aws_ecr_lifecycle_policy.this: Destruction complete after 0s
+aws_cloudwatch_event_rule.schedule: Destruction complete after 0s
+aws_ecr_repository.this: Destroying... [id=filing-intel]
+aws_ecr_repository.this: Destruction complete after 0s
+terraform_data.log_group: Destruction complete after 1s
+Destroy complete! Resources: 5 destroyed.
+MAKE DESTROY DONE
+make[1]: Leaving directory '/workspace/projects/filing-intel'
+MAKE DESTROY EXIT 0
+== AFTER DESTROY ==
+time: 2026-12-15T03:53:47Z
+lambda filing-intel-scorer: absent
+rule filing-intel-schedule: absent
+ecr filing-intel: absent
+role filing-intel-lambda: absent
+loggroup /aws/lambda/filing-intel-scorer: absent
+bucket filing-intel-38d1bbd7: present
+bucket objects: None
+== RUN make up ==
+      + ephemeral_storage (known after apply)
+      + logging_config {
+          + log_format = "Text"
+          + log_group  = "/aws/lambda/filing-intel-scorer"
+        }
+      + tracing_config (known after apply)
+    }
+  # aws_lambda_function_event_invoke_config.scorer[0] will be created
+  + resource "aws_lambda_function_event_invoke_config" "scorer" {
+      + function_name          = "filing-intel-scorer"
+      + id                     = (known after apply)
+      + maximum_retry_attempts = 0
+      + region                 = "us-east-1"
+    }
+  # aws_lambda_permission.events[0] will be created
+  + resource "aws_lambda_permission" "events" {
+      + action              = "lambda:InvokeFunction"
+      + function_name       = "filing-intel-scorer"
+      + id                  = (known after apply)
+      + principal           = "events.amazonaws.com"
+      + region              = "us-east-1"
+      + source_arn          = "arn:aws:events:us-east-1:<account>:rule/filing-intel-schedule"
+      + statement_id        = "filing-intel-schedule"
+      + statement_id_prefix = (known after apply)
+    }
+Plan: 4 to add, 0 to change, 0 to destroy.
+aws_lambda_function.scorer[0]: Creating...
+aws_lambda_function.scorer[0]: Still creating... [10s elapsed]
+aws_lambda_function.scorer[0]: Creation complete after 13s [id=filing-intel-scorer]
+aws_lambda_function_event_invoke_config.scorer[0]: Creating...
+aws_lambda_permission.events[0]: Creating...
+aws_cloudwatch_event_target.scorer[0]: Creating...
+aws_cloudwatch_event_target.scorer[0]: Creation complete after 0s [id=filing-intel-schedule-terraform-20261215035447161700000001]
+aws_lambda_permission.events[0]: Creation complete after 0s [id=filing-intel-schedule]
+aws_lambda_function_event_invoke_config.scorer[0]: Creation complete after 0s [id=filing-intel-scorer]
+Apply complete! Resources: 4 added, 0 changed, 0 destroyed.
+Outputs:
+ecr_url = "<account>.dkr.ecr.us-east-1.amazonaws.com/filing-intel"
+MAKE UP DONE
+make[1]: Leaving directory '/workspace/projects/filing-intel'
+MAKE UP EXIT 0
+== AFTER UP ==
+time: 2026-12-15T03:54:47Z
+lambda filing-intel-scorer: present
+rule filing-intel-schedule: present
+ecr filing-intel: present
+role filing-intel-lambda: present
+loggroup /aws/lambda/filing-intel-scorer: present
+bucket filing-intel-38d1bbd7: present
+bucket objects: None

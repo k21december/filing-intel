@@ -14,6 +14,11 @@ fi
 tf bucket apply -input=false -auto-approve -no-color
 
 tf app init -input=false -no-color >/dev/null
+# A destroy interrupted after it dropped the role from state leaves it orphaned.
+if aws iam get-role --role-name filing-intel-lambda >/dev/null 2>&1 &&
+   ! tf app state list 2>/dev/null | grep -qx aws_iam_role.lambda; then
+  tf app import -input=false -no-color aws_iam_role.lambda filing-intel-lambda
+fi
 # First apply without the Lambda only when the image is missing; otherwise this
 # apply would destroy an existing Lambda on every rerun.
 if ! aws ecr describe-images --repository-name filing-intel --image-ids imageTag=placeholder >/dev/null 2>&1; then

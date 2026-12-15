@@ -107,7 +107,7 @@ if [[ "$MODE" == online ]]; then
     tag "$(aws ecr list-tags-for-resource --resource-arn arn:aws:ecr:$AWS_DEFAULT_REGION:$ACCT:repository/filing-intel --query "tags[?Key=='project'].Value" --output text 2>/dev/null)" ecr
     tag "$(aws logs list-tags-for-resource --resource-arn arn:aws:logs:$AWS_DEFAULT_REGION:$ACCT:log-group:/aws/lambda/filing-intel-scorer --query 'tags.project' --output text 2>/dev/null)" "log group"
     tag "$(aws events list-tags-for-resource --resource-arn arn:aws:events:$AWS_DEFAULT_REGION:$ACCT:rule/filing-intel-schedule --query "Tags[?Key=='project'].Value" --output text 2>/dev/null)" rule
-    tag "$(aws iam list-role-tags --role-name filing-intel-lambda --query "Tags[?Key=='project'].Value" --output text 2>/dev/null)" role
+    tag "$(aws iam get-role --role-name filing-intel-lambda --query "Role.Tags[?Key=='project'].Value" --output text 2>/dev/null)" role
     [[ $(aws events describe-rule --name filing-intel-schedule --query State --output text 2>/dev/null) == DISABLED ]] &&
       ok "rule filing-intel-schedule DISABLED" || fail "rule filing-intel-schedule not DISABLED"
     keys=$(for p in raw/8-K/ raw/10-Q/; do aws s3api list-objects-v2 --bucket $B --prefix $p --max-items 2 --query 'Contents[].Key' --output text 2>/dev/null | tr '\t' '\n'; done | grep -v '^None$' | grep .)

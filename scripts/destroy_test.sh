@@ -28,15 +28,22 @@ snapshot() {
 }
 redact() { sed -E "s/$ACCT/<account>/g; s/AKIA[0-9A-Z]{16}/<key>/g"; }
 
+# A destroy test only means something if the whole stack exists first.
+before=$(snapshot "BEFORE DESTROY")
+if grep -qE ': (absent|error)' <<<"$before"; then
+  echo "destroy test refused: stack incomplete before destroy (run make up first)" >&2
+  grep -E ': (absent|error)' <<<"$before" >&2; exit 5
+fi
+
 {
-  snapshot "BEFORE DESTROY"
+  echo "$before"
   echo "== RUN make destroy =="
-  set +e; make -C "$ROOT" destroy 2>&1 | grep -vE '^\s*$' | tail -40; rc=${PIPESTATUS[0]}; set -e
+  set +e; make -C "$ROOT" destroy 2>&1 | tee "$ROOT/.build/destroy_test_destroy.full.log" | grep -vE '^\s*$' | tail -40; rc=${PIPESTATUS[0]}; set -e
   echo "MAKE DESTROY EXIT $rc"
   [[ $rc == 0 ]] || exit $rc
   snapshot "AFTER DESTROY"
   echo "== RUN make up =="
-  set +e; make -C "$ROOT" up 2>&1 | grep -vE '^\s*$' | tail -40; rc=${PIPESTATUS[0]}; set -e
+  set +e; make -C "$ROOT" up 2>&1 | tee "$ROOT/.build/destroy_test_up.full.log" | grep -vE '^\s*$' | tail -40; rc=${PIPESTATUS[0]}; set -e
   echo "MAKE UP EXIT $rc"
   snapshot "AFTER UP"
 } 2>&1 | redact | tee "$LOG"
