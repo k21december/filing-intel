@@ -1,0 +1,3 @@
+{"id": "krishaansomwanshi/filing-intel-smoke", "title": "filing-intel-smoke", "code_file": "smoke.py",
+ "language": "python", "kernel_type": "script", "is_private": true, "enable_gpu": false,
+ "enable_internet": false, "dataset_sources": [], "competition_sources": [], "kernel_sources": []}
