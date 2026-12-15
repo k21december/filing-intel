@@ -41,14 +41,17 @@ stream/producer.py ── JSON keyed by accession ──> Redpanda topic filings
 - **Amendment paths:** `8-K/A` goes to `raw/8-K_A/...`, not `raw/8-K/A/...`. A `/` in the form name would add a fake path level.
 - **Date folders are UTC acceptance dates.** A filing accepted at 19:48 ET on Dec 14 lands under `2026/12/15`. UTC matches every other timestamp in the project.
 - **Two Terraform roots instead of one:** `infra/bucket` (S3 bucket, public-access block, SSE-S3, lifecycle) and `infra/app` (ECR, IAM role, log group, Lambda, schedule). `make destroy` empties `raw/` and `scored/` and destroys `app` but keeps the bucket, unless you run `make destroy DESTROY_BUCKET=1`. The IAM policy is scoped to this one bucket name, so if the bucket were deleted and the name taken, or bucket creation weren't allowed, the bot would lose its only bucket. Compute can always be rebuilt; the bucket name might not come back.
-- **Lambda bootstrap:** `make up` applies `infra/app` twice. First with `create_lambda=false`, which creates the ECR repo. Then it builds and pushes the placeholder image (`infra/placeholder`, AWS Lambda Python 3.12 base pinned by date tag), and then it creates the Lambda, the EventBridge target and the invoke permission. A container Lambda can't be created before its image exists.
+- **Lambda bootstrap:** on a fresh account `make up` applies `infra/app` twice (the first pass is skipped once the image exists, so reruns never delete the Lambda). First with `create_lambda=false`, which creates the ECR repo. Then it builds and pushes the placeholder image (`infra/placeholder`, AWS Lambda Python 3.12 base pinned by date tag), and then it creates the Lambda, the EventBridge target and the invoke permission. A container Lambda can't be created before its image exists.
 
 ### Infra details
 
 - Every resource gets `project=filing-intel` through the provider's `default_tags`. AWS provider is pinned to `= 6.27.0` and Terraform to `~> 1.9.0` (1.9.8 in `~/bin`). Lock files are committed; state stays local and git-ignored.
 - ECR: scan on push. The lifecycle policy expires untagged images after 1 day and keeps only the newest image.
-- Lambda `filing-intel-scorer`: 512 MB, 60 s timeout, reserved concurrency 1, logs to `/aws/lambda/filing-intel-scorer` with 7-day retention. The role may only write logs to `/aws/lambda/filing-intel*` and get/put objects in the bucket.
+- Lambda `filing-intel-scorer`: 512 MB, 60 s timeout, async retries 0, logs to `/aws/lambda/filing-intel-scorer` with 7-day retention. The role may only write logs to `/aws/lambda/filing-intel*` and get/put objects in the bucket.
 - EventBridge rule `filing-intel-schedule` is `rate(1 minute)` and is created **DISABLED**. It only gets enabled for the Phase 5 latency window.
+- **Deviation: no reserved concurrency.** PLAN.md asked for reserved concurrency 1. This account's Lambda concurrency limit is 10 and AWS always keeps 10 unreserved, so AWS rejects any reservation. Overlap stays small anyway, because the rule fires once a minute and the timeout is 60 s, and a failed run is not retried (`maximum_retry_attempts = 0`); the next tick covers it.
+- **Deviation: log group via scoped CLI calls, not `aws_cloudwatch_log_group`.** The bot's IAM policy denies `logs:DescribeLogGroups` (an account-wide call that can't be scoped to a name), and the Terraform provider uses it to read a log group back. So `infra/app` creates and deletes the group in a `terraform_data` resource with create/destroy provisioners that only call `create-log-group`, `tag-log-group`, `put-retention-policy` and `delete-log-group` on that one name. Terraform still owns its lifecycle (`make destroy` removes it). The cost is that `terraform plan` can't spot drift on it, so the gate checks its `project` tag directly.
+- **SSE-C blocked explicitly.** AWS now blocks SSE-C (customer-provided keys) on buckets by default. The config states `blocked_encryption_types = ["SSE-C"]` so `terraform plan` shows no drift.
 - `make destroy` refuses to run (exit 4, "STOP: ping Krish") if the bucket has any object outside `raw/` and `scored/`.
 
 ### Gate: `scripts/check_phase1.sh`
@@ -60,19 +63,6 @@ stream/producer.py ── JSON keyed by accession ──> Redpanda topic filings
 | `--self-test` | copies the repo to a temp dir and plants 5 breaks: a 4/A fixture with the form filter regressed, a non-gzip object, `objects_written: 0`, a destroy log missing the ECR repo, and a fake AKIA key in a tracked file. It passes only if every break fails the gate with the expected reason. Current result: **5/5 caught**. |
 
 Secret scan: `git grep` for `AKIA…`, private-key PEM headers, and the literal values of `KAGGLE_KEY`/`HF_TOKEN` when those are set.
-
-### Phase 1: what's left
-
-These steps need `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` in the environment. Run them in this order with one command:
-
-```
-make phase1-aws      # cost guard -> make up -> destroy test (make destroy, make up) -> 15-min live run -> gate
-```
-
-That command writes `results/phase1/destroy_test.log` and `results/phase1/stream_run.json`. Until it runs, the gate fails on those two missing files, which is correct behaviour. Known risks for that run:
-
-- `reserved_concurrent_executions = 1` fails if the account's Lambda concurrency limit is 10, because AWS keeps 10 unreserved. If that happens, drop the setting and rely on the 1-minute schedule instead.
-- A duplicate session reported (not verified here) that `filing-intel-bot` is denied `logs:DescribeLogGroups`. Terraform reads the log group back with that call, so `make up` or `plan` may fail on `aws_cloudwatch_log_group` until the policy allows `logs:DescribeLogGroups` (the call is account-level, so it can't be scoped by name).
 
 ### Commands
 

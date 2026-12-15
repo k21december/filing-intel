@@ -62,9 +62,27 @@ resource "aws_iam_role_policy" "lambda" {
   ] })
 }
 
-resource "aws_cloudwatch_log_group" "lambda" {
-  name              = local.log_group
-  retention_in_days = 7
+# The bot's IAM policy cannot call logs:DescribeLogGroups (it needs Resource "*"),
+# and the aws provider uses it to read aws_cloudwatch_log_group back. So the
+# group is created/deleted with CLI calls scoped to its own ARN; the gate checks
+# its project tag directly. Tradeoff: terraform plan can't see drift on it.
+resource "terraform_data" "log_group" {
+  input = local.log_group
+  provisioner "local-exec" {
+    interpreter = ["bash", "-c"]
+    command     = <<-EOT
+      set -e
+      aws logs create-log-group --log-group-name ${self.input} --tags project=filing-intel 2>/tmp/fi-lg.err ||
+        grep -q ResourceAlreadyExists /tmp/fi-lg.err
+      aws logs tag-log-group --log-group-name ${self.input} --tags project=filing-intel
+      aws logs put-retention-policy --log-group-name ${self.input} --retention-in-days 7
+    EOT
+  }
+  provisioner "local-exec" {
+    when        = destroy
+    interpreter = ["bash", "-c"]
+    command     = "aws logs delete-log-group --log-group-name ${self.input} 2>/tmp/fi-lg.err || grep -q ResourceNotFound /tmp/fi-lg.err"
+  }
 }
 
 resource "aws_lambda_function" "scorer" {
@@ -76,14 +94,21 @@ resource "aws_lambda_function" "scorer" {
   architectures = ["x86_64"]
   memory_size   = 512
   timeout       = 60
-  # Hard cap on parallel runs (cost + EDGAR politeness). Needs account concurrency > 10.
-  reserved_concurrent_executions = 1
+  # No reserved concurrency: this account's limit is 10 and AWS keeps 10 unreserved,
+  # so reserving 1 is rejected. Overlap stays small anyway: rate(1 minute) + 60 s timeout.
   environment { variables = { FI_BUCKET = var.bucket } }
   logging_config {
     log_format = "Text"
-    log_group  = aws_cloudwatch_log_group.lambda.name
+    log_group  = terraform_data.log_group.output
   }
   depends_on = [aws_iam_role_policy.lambda]
+}
+
+# A failed scheduled run is not retried; the next tick covers it.
+resource "aws_lambda_function_event_invoke_config" "scorer" {
+  count                  = var.create_lambda ? 1 : 0
+  function_name          = aws_lambda_function.scorer[0].function_name
+  maximum_retry_attempts = 0
 }
 
 resource "aws_cloudwatch_event_rule" "schedule" {

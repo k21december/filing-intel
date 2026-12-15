@@ -14,7 +14,11 @@ fi
 tf bucket apply -input=false -auto-approve -no-color
 
 tf app init -input=false -no-color >/dev/null
-tf app apply -input=false -auto-approve -no-color -var create_lambda=false
+# First apply without the Lambda only when the image is missing; otherwise this
+# apply would destroy an existing Lambda on every rerun.
+if ! aws ecr describe-images --repository-name filing-intel --image-ids imageTag=placeholder >/dev/null 2>&1; then
+  tf app apply -input=false -auto-approve -no-color -var create_lambda=false
+fi
 REPO=$(tf app output -raw ecr_url)
 aws ecr get-login-password | $DOCKER login --username AWS --password-stdin "${REPO%%/*}" >/dev/null
 if ! aws ecr describe-images --repository-name filing-intel --image-ids imageTag=placeholder >/dev/null 2>&1; then
