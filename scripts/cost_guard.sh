@@ -11,12 +11,13 @@ TODAY=$(date -u +%F)
 STAMP=".state/cost_guard.$TODAY"
 
 if [[ ! -s "$STAMP" ]]; then
-  # CE rejects End beyond today ("Data is not available"); End is exclusive and
-  # CE lags about a day anyway, so End=today loses nothing.
+  # CE rejects End=today for the first hours after UTC midnight ("Data is not
+  # available"), so End=yesterday (exclusive). CE lags about a day, so nothing is lost.
+  END=$(date -u -d yesterday +%F)
   MONTH_START=$(date -u +%Y-%m-01)
   YEAR_START=$(date -u -d "$MONTH_START -11 months" +%F)
-  sum() { [[ "$1" == "$TODAY" ]] && { echo 0.000000; return; }   # 1st of month: empty range
-    "$AWS" ce get-cost-and-usage --time-period "Start=$1,End=$TODAY" \
+  sum() { [[ ! "$1" < "$END" ]] && { echo 0.000000; return; }   # empty range (1st/2nd of month)
+    "$AWS" ce get-cost-and-usage --time-period "Start=$1,End=$END" \
       --granularity MONTHLY --metrics UnblendedCost \
       --query 'ResultsByTime[].Total.UnblendedCost.Amount' --output text |
       tr '\t' '\n' | awk '{s+=$1} END {printf "%.6f", s}'; }

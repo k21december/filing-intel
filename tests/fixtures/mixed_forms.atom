@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>Hand-made fixture: duplicates, 4/A, 10-Q/A</title>
+<updated>2026-12-14T18:59:10-05:00</updated>
+<entry>
+<title>8-K - ACME HOLDINGS INC (0000000001) (Filer)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/1/000000000126000001/0000000001-26-000001-index.htm"/>
+<summary type="html">Item 2.02</summary>
+<updated>2026-12-14T16:05:00-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="8-K"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000000001-26-000001</id>
+</entry><entry>
+<title>8-K - ACME SUBSIDIARY LLC (0000000002) (Subject)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/2/000000000126000001/0000000001-26-000001-index.htm"/>
+<summary type="html">Item 2.02</summary>
+<updated>2026-12-14T16:05:00-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="8-K"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000000001-26-000001</id>
+</entry><entry>
+<title>4/A - DOE JOHN (0000000003) (Reporting)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/3/000000000326000009/0000000003-26-000009-index.htm"/>
+<summary type="html">ownership</summary>
+<updated>2026-12-14T16:06:00-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4/A"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000000003-26-000009</id>
+</entry><entry>
+<title>10-Q/A - BETA CORP &amp; CO (0000000004) (Filer)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/4/000000000426000002/0000000004-26-000002-index.htm"/>
+<summary type="html">amended quarterly</summary>
+<updated>2026-12-14T16:07:00-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="10-Q/A"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000000004-26-000002</id>
+</entry>
+</feed>
