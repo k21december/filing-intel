@@ -1,0 +1,22 @@
+# Single-node Redpanda (Kafka API) for the local stream. Dev-container mode,
+# 1 core / 1 GB so it fits next to everything else on this box.
+name: filing-intel
+services:
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=1G
+      - --overprovisioned
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "127.0.0.1:19092:19092"
+    healthcheck:
+      test: ["CMD", "rpk", "cluster", "health", "--exit-when-healthy"]
+      interval: 3s
+      timeout: 10s
+      retries: 20
