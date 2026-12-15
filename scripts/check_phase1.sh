@@ -17,8 +17,8 @@ ok() { echo "ok: $*"; }
 chk() { "$PY" "$REPO/scripts/phase1_checks.py" "$@" || FAILS=$((FAILS + 1)); }
 
 secret_scan() {
-  # Pattern split so this file doesn't match itself.
-  local pats=(-e 'AKIA[0-9A-Z]{16}' -e "BEGIN (RSA |EC |OPENSSH )?PRIVATE"" KEY" -e "BEGIN"" RSA")
+  # Pattern split so this file doesn't match itself; PEM dashes so prose in PLAN.md doesn't.
+  local pats=(-e 'AKIA[0-9A-Z]{16}' -e "-----BEGIN (RSA |EC |OPENSSH )?PRIVATE"" KEY" -e "-----BEGIN"" RSA")
   for v in KAGGLE_KEY HF_TOKEN; do [[ -n "${!v:-}" ]] && pats+=(-e "${!v}"); done
   local hits
   hits=$(git -C "$ROOT" grep -lE "${pats[@]}" 2>/dev/null || true)

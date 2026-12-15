@@ -4,7 +4,7 @@ PY = .venv/bin/python
 TF = $(HOME)/bin/terraform
 export PATH := $(HOME)/bin:$(PATH)
 
-.PHONY: venv test stream-up topic stream-down produce consume live up destroy check check-offline self-test
+.PHONY: phase1-aws destroy-test venv test stream-up topic stream-down produce consume live up destroy check check-offline self-test
 
 venv:
 	python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt
@@ -48,3 +48,16 @@ check-offline:
 
 self-test:
 	bash scripts/check_phase1.sh --self-test
+
+# One-time real destroy -> up test; writes results/phase1/destroy_test.log
+destroy-test:
+	bash scripts/destroy_test.sh
+
+# Everything in Phase 1 that needs AWS credentials, in the order that keeps data:
+# destroy test first (it empties raw/), then the live run fills raw/ again.
+phase1-aws:
+	bash scripts/cost_guard.sh
+	$(MAKE) up
+	$(MAKE) destroy-test
+	$(MAKE) live
+	bash scripts/check_phase1.sh
