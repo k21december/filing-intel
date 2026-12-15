@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -27,6 +28,7 @@ def main() -> int:
     for f in ("producer_stats.json", "consumer_stats.json"):
         (STATE / f).unlink(missing_ok=True)
     started = datetime.now(timezone.utc)
+    t0 = time.monotonic()
     logs = ROOT / ".state" / "logs"
     logs.mkdir(exist_ok=True)
     procs = [subprocess.Popen([sys.executable, str(ROOT / "stream" / f"{name}.py")],
@@ -44,8 +46,14 @@ def main() -> int:
     cons = json.loads((STATE / "consumer_stats.json").read_text())
     result = {
         "started_utc": started.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "minutes": round((datetime.now(timezone.utc) - started).total_seconds() / 60, 6),
+        "broker": os.environ.get("BROKER", "unknown"),
+        # monotonic: a paused VM once stretched a 15-minute run to 132 wall-clock minutes
+        "minutes": round((time.monotonic() - t0) / 60, 6),
+        # wall minus monotonic: > 0 means this sandbox paused mid-run and wall-clock latencies include the pause
+        "pause_s": round((datetime.now(timezone.utc) - started).total_seconds() - (time.monotonic() - t0), 6),
+        "filings_seen": prod["filings_seen"],
         "events_published": prod["events_published"],
+        "events_consumed": cons["consumed"],
         "polls": prod["polls"],
         "poll_errors": prod["poll_errors"],
         "objects_written": cons["objects_written"],
@@ -53,6 +61,10 @@ def main() -> int:
         "failed_events": cons["failed"],
         "consumer_lag_at_stop": cons.get("lag_at_stop"),
         "median_fetch_s": cons.get("median_fetch_s"),
+        "median_publish_to_s3_s": cons.get("median_pipeline_s"),
+        # EDGAR acceptance (ET header, 1 s resolution) -> S3 put, filings accepted during the run only
+        "median_latency_s": cons.get("median_latency_s"),
+        "latency_n": len(cons["latency_s"]),
         "exit_codes": [p.returncode for p in procs],
     }
     OUT.parent.mkdir(parents=True, exist_ok=True)

@@ -65,7 +65,8 @@ def publish_new(producer, events: list[dict], seen: SeenLRU) -> int:
     for ev in events:
         if ev["accession"] in seen:
             continue
-        producer.produce(TOPIC, key=ev["accession"], value=json.dumps(ev), on_delivery=on_delivery)
+        producer.produce(TOPIC, key=ev["accession"], value=json.dumps({**ev, "published_mono": time.monotonic()}),
+                         on_delivery=on_delivery)
     producer.flush(30)
     for acc in acked:
         seen.add(acc)
@@ -83,9 +84,11 @@ def main(argv=None) -> int:
 
     producer = Producer({"bootstrap.servers": BOOTSTRAP, "enable.idempotence": True,
                          "acks": "all", "linger.ms": 50})
-    seen = SeenLRU(STATE / "producer_seen.json")
+    # PRODUCER_SEEN lets a measured run start from an empty dedupe file (scripts/stream_run.sh)
+    seen = SeenLRU(Path(os.environ.get("PRODUCER_SEEN", STATE / "producer_seen.json")))
     stats_path = STATE / "producer_stats.json"
-    stats = {"events_published": 0, "polls": 0, "poll_errors": 0}
+    stats = {"events_published": 0, "polls": 0, "poll_errors": 0, "filings_seen": 0}
+    seen_this_run: set[str] = set()
     stop = {"flag": False}
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.update(flag=True))
@@ -94,7 +97,10 @@ def main(argv=None) -> int:
     while not stop["flag"] and time.monotonic() < t_end:
         t0 = time.monotonic()
         try:
-            n = publish_new(producer, edgar_feed.poll_current(), seen)
+            events = edgar_feed.poll_current()
+            seen_this_run.update(e["accession"] for e in events)
+            stats["filings_seen"] = len(seen_this_run)
+            n = publish_new(producer, events, seen)
             stats["events_published"] += n
             print(f"poll ok: {n} new events", flush=True)
         except Exception as e:  # keep polling through transient EDGAR/network errors

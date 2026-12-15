@@ -34,8 +34,8 @@ def s3_key(event: dict, accepted) -> str:
     return f"raw/{form}/{accepted:%Y/%m/%d}/{event['accession']}.txt.gz"
 
 
-def process(event: dict, s3, fetch=edgar_feed.fetch_filing_text) -> tuple[str, float]:
-    """Fetch + gzip + put one filing. Returns (key, fetch_seconds). Raises on failure."""
+def process(event: dict, s3, fetch=edgar_feed.fetch_filing_text) -> tuple[str, float, float]:
+    """Fetch + gzip + put one filing. Returns (key, fetch_s, accepted_epoch). Raises on failure."""
     if event.get("form") not in edgar_feed.ALLOWED_FORMS:
         raise ValueError(f"form {event.get('form')!r} not allowed")  # store only 8-K/10-Q text
     t0 = time.monotonic()
@@ -51,7 +51,7 @@ def process(event: dict, s3, fetch=edgar_feed.fetch_filing_text) -> tuple[str, f
                   "form": event["form"], "cik": event.get("cik", ""),
                   "feed_updated_ts": event.get("feed_updated_ts", "")},
     )
-    return key, fetch_s
+    return key, fetch_s, accepted.timestamp()
 
 
 def consumer_lag(consumer) -> int:
@@ -81,7 +81,9 @@ def main(argv=None) -> int:
     c.subscribe([TOPIC])
     STATE.mkdir(exist_ok=True)
     stats_path = STATE / "consumer_stats.json"
-    stats = {"objects_written": 0, "per_form": {}, "failed": 0, "fetch_s": []}
+    stats = {"objects_written": 0, "per_form": {}, "failed": 0, "fetch_s": [],
+             "consumed": 0, "latency_s": [], "pipeline_s": []}
+    run_start = time.time()
     stop = {"flag": False}
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.update(flag=True))
@@ -95,9 +97,14 @@ def main(argv=None) -> int:
             print(f"kafka error: {msg.error()}", file=sys.stderr)
             continue
         event = json.loads(msg.value())
+        stats["consumed"] += 1
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
-                key, fetch_s = process(event, s3)
+                key, fetch_s, accepted_epoch = process(event, s3)
+                if "published_mono" in event:  # publish -> S3 put; monotonic is host-wide and skips VM pauses
+                    stats["pipeline_s"].append(round(time.monotonic() - event["published_mono"], 6))
+                if accepted_epoch >= run_start:  # only filings accepted during this run; older ones measure backlog, not the pipeline
+                    stats["latency_s"].append(round(time.time() - accepted_epoch, 6))
                 stats["objects_written"] += 1
                 stats["per_form"][event["form"]] = stats["per_form"].get(event["form"], 0) + 1
                 stats["fetch_s"].append(round(fetch_s, 6))
@@ -115,8 +122,16 @@ def main(argv=None) -> int:
         c.commit(message=msg, asynchronous=False)
         stats_path.write_text(json.dumps(stats))
 
-    stats["lag_at_stop"] = consumer_lag(c)
+    try:
+        stats["lag_at_stop"] = consumer_lag(c)
+    except Exception as e:  # broker already gone: keep the counts, report lag as unknown
+        print(f"lag unavailable: {e!r}", file=sys.stderr)
+        stats["lag_at_stop"] = None
     stats["median_fetch_s"] = round(statistics.median(stats["fetch_s"]), 6) if stats["fetch_s"] else None
+    pl = stats["pipeline_s"]
+    stats["median_pipeline_s"] = round(statistics.median(pl), 6) if pl else None
+    lat = stats["latency_s"]
+    stats["median_latency_s"] = round(statistics.median(lat), 6) if lat else None
     stats_path.write_text(json.dumps(stats))
     c.close()
     return 0

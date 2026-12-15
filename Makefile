@@ -29,10 +29,9 @@ produce:
 consume:
 	$(PY) stream/consumer.py
 
-# 15-minute producer+consumer run; writes results/phase1/stream_run.json
-live: stream-up
-	$(PY) stream/run_live.py --minutes $${MINUTES:-15}
-	$(MAKE) stream-down
+# One command: broker up, producer+consumer for MINUTES (default 5), stream_run.json, broker down
+live:
+	timeout 9m bash scripts/stream_run.sh
 
 up:
 	bash infra/up.sh

@@ -20,8 +20,9 @@ class FakeS3:
 
 def test_process_puts_gzip_text_with_metadata():
     s3 = FakeS3()
-    key, _ = consumer.process(EV, s3, fetch=lambda e: ("Item 2.02 results", ACC_TS))
+    key, _, acc_epoch = consumer.process(EV, s3, fetch=lambda e: ("Item 2.02 results", ACC_TS))
     assert key == "raw/8-K_A/2026/12/14/0001628280-26-078963.txt.gz"
+    assert acc_epoch == ACC_TS.timestamp()
     put = s3.puts[0]
     assert put["Bucket"] == "filing-intel-38d1bbd7" and put["Key"] == key
     assert gzip.decompress(put["Body"]).decode() == "Item 2.02 results"
