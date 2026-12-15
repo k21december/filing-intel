@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from stream import edgar_feed  # noqa: E402
 
 TOPIC = "filings.v1"
-BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "localhost:19092")
+BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "127.0.0.1:19092")
 STATE = ROOT / ".state"
 POLL_S = 60
 

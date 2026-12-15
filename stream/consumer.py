@@ -22,7 +22,7 @@ from stream import edgar_feed  # noqa: E402
 
 TOPIC = "filings.v1"
 GROUP = "filing-intel-s3"
-BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "localhost:19092")
+BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "127.0.0.1:19092")
 BUCKET = os.environ.get("FI_BUCKET", "filing-intel-38d1bbd7")
 STATE = ROOT / ".state"
 MAX_ATTEMPTS = 3
