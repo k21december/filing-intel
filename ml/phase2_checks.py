@@ -144,9 +144,13 @@ def hf_online(root):
     info = HfApi().model_info(m["hf_repo"], files_metadata=True)
     if not info.private:
         fail(f"HF repo {m['hf_repo']} is not private")
-    remote = {s.rfilename: (s.lfs.sha256 if s.lfs else None) for s in info.siblings}
+    remote = {s.rfilename: (s.lfs.sha256 if s.lfs else "non-lfs") for s in info.siblings}
     for name, meta in m["files"].items():
-        if remote.get(meta["path"]) != meta["sha256"]:
+        got = remote.get(meta["path"])
+        if got is None:
+            fail(f"HF {meta['path']} missing from {m['hf_repo']}")
+        # small text files are plain git blobs (no LFS sha256); the .onnx models are LFS and must match
+        if (got != "non-lfs" or name.endswith(".onnx")) and got != meta["sha256"]:
             fail(f"HF {meta['path']} sha256 differs from models_manifest")
     print(f"ok: HF {m['hf_repo']} is private and hashes match")
 

@@ -25,7 +25,7 @@ D = ROOT / "data" / "8k"
 SUBS = "https://data.sec.gov/submissions/{name}"
 FULL_TXT = "https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/{acc}.txt"
 MAX_BYTES = 40_000_000
-TASK_A_SAMPLE = 60_000
+TASK_A_SAMPLE = 30_000  # "up to ~60k": 30k halves download (~1.4 h at ~6 req/s) and GPU time; sample(30k) is a prefix of sample(60k)
 TASK_A_YEARS = (2012, 2026)
 SEED = 20261215
 

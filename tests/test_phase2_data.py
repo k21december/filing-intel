@@ -43,3 +43,18 @@ def test_parse_full_submission_and_cover():
     d = parse_full_submission(raw)
     assert d["ex99"] == "Press release: EPS $1.00"
     assert body_after_cover(d["main"]).startswith("Item 2.02")
+
+
+def test_fusion_never_trains_on_scored_year():
+    import numpy as np
+    from ml.assemble import fusion
+    rng = np.random.default_rng(0)
+    n = 3000
+    b = pd.DataFrame({"test_year": rng.integers(2015, 2020, n), "label": rng.integers(0, 2, n),
+                      "p_model": rng.random(n), "p_text": rng.random(n)})
+    b["label_ts"] = pd.to_datetime(b["test_year"].astype(str) + "-06-01", utc=True)
+    p, fold, folds = fusion(b)
+    assert p[b["test_year"] == 2015].isna().all()  # nothing earlier to train on
+    assert p[b["test_year"] > 2015].notna().all()
+    for f in folds:
+        assert max(f["train_test_years"]) < min(f["scored_test_years"])

@@ -1,0 +1,14 @@
+{
+ "classes": [
+  "1.01",
+  "2.02",
+  "2.03",
+  "5.02",
+  "5.07",
+  "7.01",
+  "8.01",
+  "9.01-only",
+  "other"
+ ],
+ "rule": "primary item = first non-9.01 code in EDGAR items; 9.01 alone -> 9.01-only; outside top 8 -> other"
+}

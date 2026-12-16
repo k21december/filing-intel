@@ -1,0 +1,28 @@
+{
+ "filings_index": {
+  "n_8k": 214237,
+  "n_ciks": 722
+ },
+ "history_2014": {
+  "rows": 1428,
+  "sha256": "eca25e0d05c995621fe9d073f45ae6f4382591da9817b789301300468b17adaa",
+  "source": "/workspace/projects/sec-earnings-pipeline/data/lake/earnings-curated/features/features.parquet",
+  "use": "training only (test_year 2014), never scored"
+ },
+ "predictions_csv": {
+  "copy": "data/predictions.csv",
+  "rows": 19511,
+  "sha256": "58cc99d8f0a66ded062979ff6ad5321bd972b251995d52afd313005c7b9532fc",
+  "source": "/workspace/projects/sec-earnings-pipeline/results/predictions.csv"
+ },
+ "task_a": {
+  "by_split": {},
+  "n": 0
+ },
+ "task_b": {
+  "history_rows_with_text": 206,
+  "labelled_rows": 19511,
+  "rows_with_leaky_text": 1407,
+  "rows_with_text": 2514
+ }
+}

@@ -124,7 +124,8 @@ def main():
     need = pd.read_csv(D8 / "needed.csv", dtype={"cik": str})
     a = build_task_a(need)
     write_jsonl(OUT / "task_a.jsonl.gz", a)
-    sample = random.Random(0).sample([r for r in a if r["split"] == "test"], 200)
+    test = [r for r in a if r["split"] == "test"]
+    sample = random.Random(0).sample(test, min(200, len(test)))
     write_jsonl(P2 / "task_a_text_sample.jsonl.gz",
                 [{"accession": r["accession"], "label": r["label"], "text": r["text"][:1500]} for r in sample])
     (P2 / "task_a_classes.json").write_text(json.dumps({"classes": sorted(TOP8 + ["other"]), "rule":

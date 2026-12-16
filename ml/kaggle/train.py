@@ -15,9 +15,10 @@ from sklearn.metrics import f1_score, roc_auc_score
 from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_linear_schedule_with_warmup
 
 T0 = time.time()
-MODEL, MAX_LEN, BS, LR = "distilbert-base-uncased", 512, 32, 3e-5
+MODEL, MAX_LEN, LR = "distilbert-base-uncased", 512, 3e-5
 EPOCHS = {"a": 2, "b": 3}[TASK]
 DRY = not torch.cuda.is_available()  # local CPU dry run: tiny subsets, same code path
+BS = 4 if DRY else 32  # CPU dry run OOMs at 32 x 512 tokens in 15 GB RAM
 OUT = os.environ.get("FI_OUT", "/kaggle/working")
 INP = os.environ.get("FI_INPUT", "/kaggle/input")
 dev = torch.device("cpu" if DRY else "cuda")
