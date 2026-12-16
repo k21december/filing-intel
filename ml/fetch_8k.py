@@ -153,6 +153,7 @@ def done_set() -> set:
 def download(limit=None, workers=8):
     import pandas as pd
     need = pd.read_csv(D / "needed.csv", dtype={"cik": str})
+    need = need.sort_values("task_a", kind="stable")  # task (b) filings first: they gate the headline
     (D / "txt").mkdir(parents=True, exist_ok=True)
     skip = done_set()
     todo = [r for r in need.to_dict("records") if r["accession"] not in skip][:limit]
