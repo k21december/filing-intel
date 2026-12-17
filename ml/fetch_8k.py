@@ -82,6 +82,7 @@ def select():
     a = pool.sample(n=min(TASK_A_SAMPLE, len(pool)), random_state=SEED)
     need = f[f["accession"].isin(need_b | set(a["accession"]))].copy()
     need["task_a"] = need["accession"].isin(set(a["accession"]))
+    need["task_b"] = need["accession"].isin(need_b)  # a filing can be needed by both tasks
     need.to_csv(D / "needed.csv", index=False)
     print(f"task b: {len(b)} rows, {b['src_accession'].notna().sum()} with a prior release; "
           f"task a sample: {len(a)}; unique filings to download: {len(need)}")
@@ -153,7 +154,7 @@ def done_set() -> set:
 def download(limit=None, workers=8):
     import pandas as pd
     need = pd.read_csv(D / "needed.csv", dtype={"cik": str})
-    need = need.sort_values("task_a", kind="stable")  # task (b) filings first: they gate the headline
+    need = need.sort_values("task_b", ascending=False, kind="stable")  # task (b) filings first: they gate the headline
     (D / "txt").mkdir(parents=True, exist_ok=True)
     skip = done_set()
     todo = [r for r in need.to_dict("records") if r["accession"] not in skip][:limit]
