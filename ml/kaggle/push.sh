@@ -3,6 +3,7 @@
 #   push.sh dataset        # create/version the private dataset from data/datasets/ (text + labels only)
 #   push.sh kernel a|b     # render ml/kaggle/train.py with TASK=a|b into .build/ and push it (GPU, private)
 #   push.sh poll a|b       # one status poll, appended to data/logs/kaggle_poll.log and BUILDLOG.md
+#   push.sh wait a|b       # poll every 4 min for up to 9 min; exit 0 when the kernel finished, 3 if still running
 #   push.sh output a|b     # download outputs into data/kaggle_out/<task>/
 # Credentials: KAGGLE_USERNAME / KAGGLE_KEY env vars only (the kaggle CLI reads them).
 set -euo pipefail
@@ -36,9 +37,19 @@ J
   echo "{\"task\": \"$2\", \"pushed_utc\": \"$(date -u +%FT%TZ)\"}" > "data/logs/kaggle_push_$2.json" ;;
 poll)
   s=$($K kernels status "$U/$(slug "$2")" 2>&1 | tail -1)
-  line="$(date -u +%FT%TZ) task $2: $s"
+  t0=$(sed -n 's/.*"pushed_utc": "\([^"]*\)".*/\1/p' "data/logs/kaggle_push_$2.json" 2>/dev/null)
+  el=$(( $(date -u +%s) - $(date -u -d "${t0:-now}" +%s) ))
+  line="$(date -u +%FT%TZ) task $2 elapsed $((el / 60))m$((el % 60))s: $s"
   echo "$line" | tee -a data/logs/kaggle_poll.log
   echo "- kaggle poll $line" >> BUILDLOG.md ;;
+wait)  # poll every ${POLL_SECS:-240}s for at most ${WAIT_MINS:-9} min (keeps each call short); exit 0 once finished
+  end=$(( $(date +%s) + ${WAIT_MINS:-9} * 60 ))
+  while :; do
+    out=$("$0" poll "$2"); echo "$out"
+    grep -qiE 'complete|error|cancel' <<<"$out" && exit 0
+    [[ $(( $(date +%s) + ${POLL_SECS:-240} )) -gt $end ]] && exit 3
+    sleep "${POLL_SECS:-240}"
+  done ;;
 output)
   mkdir -p "data/kaggle_out/$2"
   $K kernels output "$U/$(slug "$2")" -p "data/kaggle_out/$2" ;;
