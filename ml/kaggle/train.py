@@ -1,12 +1,11 @@
 # filing-intel Phase 2 GPU kernel. Pushed twice by ml/kaggle/push.sh with TASK = "a" or "b".
 #   a: 8-K event type (9 classes), train <= 2022 / val 2023 / test 2024-2026, + embeddings
 #   b: YoY EPS direction, walk-forward folds from folds.json, + one labelled leaky-ceiling fold
-# Both: distilbert-base-uncased, max_len 512, fp16, AdamW, early stopping on val, int8 ONNX export.
+# Both: distilbert-base-uncased, max_len 512, fp16, AdamW, early stopping on val; saves fine-tuned weights.
 TASK = "a"
 
-import glob, gzip, json, os, subprocess, sys, time
+import glob, gzip, json, os, time
 
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "onnx==1.19.1", "onnxruntime==1.23.2"], check=False)
 
 import numpy as np
 import pandas as pd
@@ -128,39 +127,11 @@ def train(enc, tr, va, y, n_cls, score, weights=None):
     return model, {"val_history": hist, "best_epoch": int(np.nanargmax(hist)) if not np.isnan(hist).all() else 0, "n_train": len(tr), "n_val": len(va)}
 
 
-class Logits(torch.nn.Module):
-    def __init__(self, m):
-        super().__init__()
-        self.m = m
-
-    def forward(self, input_ids, attention_mask):
-        return self.m(input_ids=input_ids, attention_mask=attention_mask).logits
-
-
-def export_onnx(model, name, sample_texts):
-    import onnxruntime as ort
-    from onnxruntime.quantization import QuantType, quantize_dynamic
-    model = model.float().eval().cpu()
-    x = tok(sample_texts[:4], truncation=True, max_length=MAX_LEN, padding=True, return_tensors="pt")
-    fp32, int8 = f"{OUT}/{name}_fp32.onnx", f"{OUT}/{name}_int8.onnx"
-    kw = dict(input_names=["input_ids", "attention_mask"], output_names=["logits"], opset_version=17,
-              dynamic_axes={"input_ids": {0: "b", 1: "s"}, "attention_mask": {0: "b", 1: "s"}, "logits": {0: "b"}})
-    try:
-        torch.onnx.export(Logits(model), (x["input_ids"], x["attention_mask"]), fp32, dynamo=False, **kw)
-    except TypeError:
-        torch.onnx.export(Logits(model), (x["input_ids"], x["attention_mask"]), fp32, **kw)
-    quantize_dynamic(fp32, int8, weight_type=QuantType.QInt8)
-    os.remove(fp32)
-    with torch.no_grad():
-        ref = torch.softmax(model(**x).logits, -1).numpy()
-    sess = ort.InferenceSession(int8, providers=["CPUExecutionProvider"])
-    got = sess.run(None, {"input_ids": x["input_ids"].numpy(), "attention_mask": x["attention_mask"].numpy()})[0]
-    got = np.exp(got - got.max(-1, keepdims=True)); got /= got.sum(-1, keepdims=True)
-    LOG[f"{name}_int8_check"] = {"max_abs_prob_diff_vs_torch": round(float(np.abs(got - ref).max()), 6),
-                                 "argmax_agree": float((got.argmax(-1) == ref.argmax(-1)).mean()),
-                                 "bytes": os.path.getsize(int8)}
-    log(f"exported {int8}: {LOG[name + '_int8_check']}")
-    model.to(dev)
+def save_model(model, name):
+    # Weights only (fp16 safetensors). ONNX export + int8 quantization run locally in ml/export_onnx.py,
+    # where they can be checked against these GPU predictions without spending GPU time.
+    model.half().save_pretrained(f"{OUT}/{name}_model")
+    log(f"saved {OUT}/{name}_model")
 
 
 def task_a():
@@ -183,7 +154,7 @@ def task_a():
     np.save(f"{OUT}/embeddings_a.npy", emb.astype(np.float16))
     df[["accession", "split", "label"]].rename(columns={"label": "event_type"}).to_csv(f"{OUT}/embeddings_a_index.csv", index=False)
     json.dump({"classes": classes}, open(f"{OUT}/event_type_labels.json", "w"))
-    export_onnx(model, "event_type", list(df["text"].iloc[:4]))
+    save_model(model, "event_type")
 
 
 def task_b():
@@ -231,7 +202,7 @@ def task_b():
     keep = ["cik", "period_end", "test_year", "src_accession", "src_accepted_ts", "leaky_accession"]
     out = df.loc[~df["history"], keep].merge(text, on=["cik", "period_end"]).merge(leaky, on=["cik", "period_end"], how="left")
     out.to_csv(f"{OUT}/task_b_text_preds.csv", index=False)
-    export_onnx(last_model, "eps_dir", list(df["text"].iloc[:4]))
+    save_model(last_model, "eps_dir")
 
 
 VAL_FRAC = 0.15

@@ -95,7 +95,8 @@ def join_xgb(root: Path) -> pd.DataFrame:
     b = pd.read_csv(root / "results/phase2/task_b_predictions.csv.gz", dtype={"cik": str, "period_end": str})
     b["cik"] = b["cik"].str.zfill(10)
     lab = load_labels(root)[["cik", "period_end", "p_model", "label", "cutoff_ts", "test_year"]]
-    j = b.merge(lab, on=["cik", "period_end"], how="left", suffixes=("", "_src"), validate="one_to_one")
+    lab = lab.rename(columns={c: c + "_src" for c in ("label", "cutoff_ts", "test_year")})  # source-file values
+    j = b.merge(lab, on=["cik", "period_end"], how="left", validate="one_to_one")
     if j["p_model"].isna().any():
         raise ValueError(f"{int(j['p_model'].isna().sum())} scored rows missing from predictions.csv")
     return j
