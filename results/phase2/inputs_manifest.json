@@ -16,13 +16,17 @@
   "source": "/workspace/projects/sec-earnings-pipeline/results/predictions.csv"
  },
  "task_a": {
-  "by_split": {},
-  "n": 0
+  "by_split": {
+   "test": 2191,
+   "train": 8582,
+   "val": 738
+  },
+  "n": 11511
  },
  "task_b": {
-  "history_rows_with_text": 206,
+  "history_rows_with_text": 1382,
   "labelled_rows": 19511,
-  "rows_with_leaky_text": 1407,
-  "rows_with_text": 2514
+  "rows_with_leaky_text": 19961,
+  "rows_with_text": 19338
  }
 }

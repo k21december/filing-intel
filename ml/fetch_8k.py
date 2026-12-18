@@ -13,6 +13,7 @@ and the SEC User-Agent.
 import argparse
 import gzip
 import json
+import os
 import re
 import sys
 import time
@@ -151,7 +152,7 @@ def done_set() -> set:
     return seen | {a for a, n in errs.items() if n >= 2}
 
 
-def download(limit=None, workers=8):
+def download(limit=None, workers=int(os.environ.get("FETCH_WORKERS", 8))):
     import pandas as pd
     need = pd.read_csv(D / "needed.csv", dtype={"cik": str})
     need = need.sort_values("task_b", ascending=False, kind="stable")  # task (b) filings first: they gate the headline

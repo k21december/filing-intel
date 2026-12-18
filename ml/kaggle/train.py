@@ -16,10 +16,16 @@ from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_
 
 T0 = time.time()
 MODEL, MAX_LEN, LR = "distilbert-base-uncased", 512, 3e-5
-EPOCHS = {"a": 2, "b": 3}[TASK]
-DRY = not torch.cuda.is_available()  # local CPU dry run: tiny subsets, same code path
+# Real training only on a GPU. FI_DRY=1 is a local smoke test of the code path: 4 rows per split, 128 tokens,
+# 1 epoch, run under `timeout 300`; it never produces a reported number.
+DRY = os.environ.get("FI_DRY") == "1"
+if DRY:
+    MAX_LEN = 128  # dry run only checks the code path
+assert DRY or torch.cuda.is_available(), "no GPU attached: refusing to train on CPU"
+EPOCHS = 1 if DRY else {"a": 2, "b": 3}[TASK]
 BS = 4 if DRY else 32  # CPU dry run OOMs at 32 x 512 tokens in 15 GB RAM
 OUT = os.environ.get("FI_OUT", "/kaggle/working")
+os.makedirs(OUT, exist_ok=True)
 INP = os.environ.get("FI_INPUT", "/kaggle/input")
 dev = torch.device("cpu" if DRY else "cuda")
 AMP = dict(device_type=dev.type, dtype=torch.float16, enabled=not DRY)
@@ -28,15 +34,17 @@ np.random.seed(0)
 
 
 def find(name):
-    hits = glob.glob(f"{INP}/**/{name}", recursive=True)
-    assert hits, f"{name} not found under /kaggle/input"
+    # Kaggle unzips .gz files on dataset upload, so accept the plain name too
+    hits = glob.glob(f"{INP}/**/{name}", recursive=True) + glob.glob(f"{INP}/**/{name.removesuffix('.gz')}", recursive=True)
+    assert hits, f"{name} not found under {INP}"
     return hits[0]
 
 
 def read_jsonl(name):
-    with gzip.open(find(name), "rt") as fh:
+    p = find(name)
+    with (gzip.open(p, "rt") if p.endswith(".gz") else open(p)) as fh:
         df = pd.DataFrame([json.loads(l) for l in fh])
-    return df.groupby(df["split"] if "split" in df else df["test_year"], group_keys=False).head(40).reset_index(drop=True) if DRY else df
+    return df.groupby(df["split"] if "split" in df else df["test_year"], group_keys=False).head(4).reset_index(drop=True) if DRY else df
 
 
 tok = AutoTokenizer.from_pretrained(MODEL)
@@ -109,15 +117,15 @@ def train(enc, tr, va, y, n_cls, score, weights=None):
             if k % 200 == 0 or DRY:
                 log(f"ep {ep} step {k}/{len(bl)} loss {loss.item():.4f}")
         p, _ = predict(model, enc, va)
-        s = score(y[va], p)
-        hist.append(round(float(s), 6))
+        s = score(y[va], p) if len(np.unique(y[va])) > 1 else float("nan")  # AUC undefined on a one-class val set
+        hist.append(round(float(s), 6))  # nan when val has one class
         log(f"epoch {ep}: val score {s:.4f}")
-        if s > best:
+        if best_state is None or s > best:  # nan never beats a real score but the first epoch is always kept
             best, best_state = s, {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         elif ep >= 1:
             break  # patience 1
     model.load_state_dict(best_state)
-    return model, {"val_history": hist, "best_epoch": int(np.argmax(hist)), "n_train": len(tr), "n_val": len(va)}
+    return model, {"val_history": hist, "best_epoch": int(np.nanargmax(hist)) if not np.isnan(hist).all() else 0, "n_train": len(tr), "n_val": len(va)}
 
 
 class Logits(torch.nn.Module):
