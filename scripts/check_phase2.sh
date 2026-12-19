@@ -30,7 +30,7 @@ self_test() {
     local name=$1 want=$2 code=$3
     local d="$tmp/$name"
     mkdir -p "$d" && tar -C "$REPO" --exclude=.venv --exclude=.terraform --exclude=.state --exclude=.build \
-      --exclude=./data/8k --exclude=./data/kaggle_out --exclude=./data/datasets -cf - . | tar -C "$d" -xf -
+      --exclude=./data/8k --exclude=./data/kaggle_out --exclude=./data/datasets --exclude=./data/models -cf - . | tar -C "$d" -xf -
     (cd "$d" && "$PY" -c "import pandas as pd, json, gzip; $code") >/dev/null 2>&1
     local out rc; out=$(GATE_ROOT="$d" GATE_SELFTEST_CHILD=1 bash "$REPO/scripts/check_phase2.sh" --offline 2>&1); rc=$?
     planted=$((planted + 1))

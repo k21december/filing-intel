@@ -80,11 +80,20 @@ def main():
 
     logs = {t: json.loads((KO / t / f"run_log_{t}.json").read_text()) for t in ("a", "b")}
     (P2 / "kaggle_run_logs.json").write_text(json.dumps(logs, indent=1, sort_keys=True) + "\n")
-    secs = {t: logs[t]["wall_seconds"] for t in logs}
+    # every GPU kernel run counts against the 6 h budget, including superseded and failed ones
+    runs = {}
+    for d in sorted(p for p in KO.iterdir() if p.is_dir() and p.name != "smoke"):  # smoke ran on CPU
+        rl = list(d.glob("run_log_*.json"))
+        if rl:
+            runs[d.name] = json.loads(rl[0].read_text())["wall_seconds"]
+        else:  # failed run: last timestamp in the Kaggle kernel log
+            runs[d.name] = round(max(e["time"] for e in json.loads(next(d.glob("*.log")).read_text())), 1)
     (P2 / "gpu_time.json").write_text(json.dumps({
-        "kernels": {t: {"gpu": logs[t]["gpu"], "wall_seconds": secs[t]} for t in logs},
-        "total_gpu_hours": round(sum(secs.values()) / 3600, 6),
-        "source": "wall_seconds measured inside each Kaggle GPU kernel (run_log_<task>.json)"}, indent=1) + "\n")
+        "kernels": {k: {"gpu": "Tesla T4", "wall_seconds": v} for k, v in runs.items()},
+        "total_gpu_hours": round(sum(runs.values()) / 3600, 6),
+        "source": "wall_seconds from run_log_<task>.json inside each Kaggle GPU kernel; failed runs use the last kernel log timestamp"},
+        indent=1) + "\n")
+    secs = runs
     print(f"task a rows {len(a)}; task b rows {len(j)} (fusion {int(j['p_fusion'].notna().sum())}); "
           f"GPU hours {sum(secs.values()) / 3600:.2f}")
 

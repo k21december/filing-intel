@@ -1,0 +1,17 @@
+{
+ "eps_dir_int8": {
+  "auc_gpu": 0.631483,
+  "auc_int8": 0.629112,
+  "corr_vs_gpu": 0.946017,
+  "max_abs_prob_diff_vs_gpu": 0.318264,
+  "mean_abs_prob_diff_vs_gpu": 0.039949,
+  "n": 1000,
+  "side_of_0.5_agree": 0.923
+ },
+ "event_type_int8": {
+  "accuracy_gpu": 0.917,
+  "accuracy_int8": 0.888,
+  "argmax_agree_vs_gpu": 0.948,
+  "n": 1000
+ }
+}

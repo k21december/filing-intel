@@ -16,9 +16,10 @@ from ml.phase2_checks import sha256  # noqa: E402
 
 REPO = "k21december/filing-intel-models"
 KO = ROOT / "data" / "kaggle_out"
+MD = ROOT / "data" / "models"  # written by ml.export_onnx
 FILES = {  # manifest key -> (local path, path in repo)
-    "event_type_int8.onnx": (KO / "a" / "event_type_int8.onnx", "event_type_int8.onnx"),
-    "eps_dir_int8.onnx": (KO / "b" / "eps_dir_int8.onnx", "eps_dir_int8.onnx"),
+    "event_type_int8.onnx": (MD / "event_type_int8.onnx", "event_type_int8.onnx"),
+    "eps_dir_int8.onnx": (MD / "eps_dir_int8.onnx", "eps_dir_int8.onnx"),
     "event_type_labels.json": (KO / "a" / "event_type_labels.json", "event_type_labels.json"),
 }
 
@@ -38,7 +39,7 @@ def main():
     for p in sorted(tok.iterdir()):
         files[f"tokenizer/{p.name}"] = {"path": f"tokenizer/{p.name}", "sha256": sha256(p), "bytes": p.stat().st_size}
     out = {"hf_repo": REPO, "private": True, "files": files,
-           "note": "dynamic int8 quantization (onnxruntime quantize_dynamic, QInt8 weights) of the fine-tuned DistilBERTs"}
+           "note": "ml/export_onnx.py: onnxruntime quantize_dynamic, MatMul only, per-channel QInt8, full range; agreement in results/phase2/onnx_check.json"}
     (ROOT / "results/phase2/models_manifest.json").write_text(json.dumps(out, indent=1, sort_keys=True) + "\n")
     print(f"uploaded {len(files)} files to {REPO}")
 

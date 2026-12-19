@@ -31,7 +31,8 @@ self_test() {
   plant() {  # name, expected-reason-regex, setup command (runs inside a fresh copy)
     local name=$1 want=$2; shift 2
     local d="$tmp/$name"
-    mkdir -p "$d" && tar -C "$REPO" --exclude=.venv --exclude=.terraform --exclude=.state --exclude=.build -cf - . | tar -C "$d" -xf -
+    mkdir -p "$d" && tar -C "$REPO" --exclude=.venv --exclude=.terraform --exclude=.state --exclude=.build \
+      --exclude=./data -cf - . | tar -C "$d" -xf -
     (cd "$d" && eval "$*") >/dev/null 2>&1
     local out rc; out=$(GATE_ROOT="$d" GATE_SELFTEST_CHILD=1 bash "$REPO/scripts/check_phase1.sh" --offline 2>&1); rc=$?
     planted=$((planted + 1))

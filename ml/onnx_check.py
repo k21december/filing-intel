@@ -1,9 +1,9 @@
 """Check the int8 ONNX exports against the GPU (fp16 torch) predictions. Inference only, no training.
 
-    python -m ml.onnx_check [--n 150]
+    python -m ml.onnx_check [--n 1000]
 
 Scores the first N test rows of each task one at a time (no padding) with the int8 model from
-data/kaggle_out/<task>/ and compares with the per-row predictions the Kaggle kernel wrote.
+data/models/ (ml.export_onnx) and compares with the per-row predictions the Kaggle kernel wrote.
 Task (b) uses rows scored by the last fold (text_2024), the model that was exported.
 Writes results/phase2/onnx_check.json.
 """
@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import roc_auc_score
 
 ROOT = Path(__file__).resolve().parents[1]
 KO = ROOT / "data" / "kaggle_out"
@@ -31,7 +32,7 @@ def score(task, texts):
     tok = Tokenizer.from_file(str(KO / task / "tokenizer" / "tokenizer.json"))
     tok.enable_truncation(512)
     name = {"a": "event_type_int8.onnx", "b": "eps_dir_int8.onnx"}[task]
-    s = ort.InferenceSession(str(KO / task / name), providers=["CPUExecutionProvider"])
+    s = ort.InferenceSession(str(ROOT / "data" / "models" / name), providers=["CPUExecutionProvider"])
     out = []
     for t in texts:
         e = tok.encode(t)
@@ -47,7 +48,7 @@ def rows(name):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--n", type=int, default=150)
+    ap.add_argument("--n", type=int, default=1000)  # ~2 min on an idle 8-core CPU; 80 rows gave AUC noise of +-0.06
     n = ap.parse_args().n
     res = {}
 
@@ -65,11 +66,13 @@ def main():
     pb = pd.read_csv(KO / "b" / "task_b_text_preds.csv", dtype={"cik": str, "period_end": str})
     pb["cik"] = pb["cik"].str.zfill(10)
     pb = pb[pb["fold"] == "text_2024"].head(n)
-    j = pb.merge(b[["cik", "period_end", "text"]], on=["cik", "period_end"], validate="one_to_one")
+    j = pb.merge(b[["cik", "period_end", "text", "label"]], on=["cik", "period_end"], validate="one_to_one")
     p = score("b", j["text"])[:, 1]
     res["eps_dir_int8"] = {"n": int(len(j)), "max_abs_prob_diff_vs_gpu": round(float(np.abs(p - j["p_text"]).max()), 6),
                            "mean_abs_prob_diff_vs_gpu": round(float(np.abs(p - j["p_text"]).mean()), 6),
                            "corr_vs_gpu": round(float(np.corrcoef(p, j["p_text"])[0, 1]), 6),
+                           "auc_int8": round(float(roc_auc_score(j["label"], p)), 6),
+                           "auc_gpu": round(float(roc_auc_score(j["label"], j["p_text"])), 6),
                            "side_of_0.5_agree": round(float(((p >= .5) == (j["p_text"] >= .5)).mean()), 6)}
     (ROOT / "results/phase2/onnx_check.json").write_text(json.dumps(res, indent=1, sort_keys=True) + "\n")
     print(json.dumps(res))

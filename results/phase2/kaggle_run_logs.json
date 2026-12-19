@@ -1,0 +1,82 @@
+{
+ "a": {
+  "folds": {
+   "task_a": {
+    "best_epoch": 1,
+    "n_train": 8582,
+    "n_val": 738,
+    "val_history": [
+     0.73948,
+     0.813218
+    ]
+   }
+  },
+  "gpu": "Tesla T4",
+  "n_gpu": 2,
+  "task": "a",
+  "wall_seconds": 277.3
+ },
+ "b": {
+  "folds": {
+   "leaky_2021": {
+    "best_epoch": 2,
+    "n_scored": 8597,
+    "n_train": 9630,
+    "n_val": 1700,
+    "val_history": [
+     0.795626,
+     0.833076,
+     0.838236
+    ]
+   },
+   "text_2015": {
+    "best_epoch": 2,
+    "n_scored": 5213,
+    "n_train": 1153,
+    "n_val": 204,
+    "val_history": [
+     0.572973,
+     0.574272,
+     0.611538
+    ]
+   },
+   "text_2018": {
+    "best_epoch": 2,
+    "n_scored": 5253,
+    "n_train": 5579,
+    "n_val": 985,
+    "val_history": [
+     0.58132,
+     0.588093,
+     0.59116
+    ]
+   },
+   "text_2021": {
+    "best_epoch": 2,
+    "n_scored": 4552,
+    "n_train": 10042,
+    "n_val": 1772,
+    "val_history": [
+     0.627396,
+     0.627609,
+     0.627769
+    ]
+   },
+   "text_2024": {
+    "best_epoch": 2,
+    "n_scored": 4320,
+    "n_train": 13935,
+    "n_val": 2459,
+    "val_history": [
+     0.638451,
+     0.659147,
+     0.662606
+    ]
+   }
+  },
+  "gpu": "Tesla T4",
+  "n_gpu": 2,
+  "task": "b",
+  "wall_seconds": 1740.6
+ }
+}

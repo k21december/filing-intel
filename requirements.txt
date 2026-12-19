@@ -13,3 +13,6 @@ pandas==2.3.3
 pyarrow==22.0.0
 scikit-learn==1.7.2
 scipy==1.18.1
+# Phase 2 local int8 ONNX check (inference only)
+onnxruntime==1.23.2
+tokenizers==0.22.1

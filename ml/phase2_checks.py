@@ -132,6 +132,15 @@ def artifacts(root):
     for k in ("event_type_int8.onnx", "eps_dir_int8.onnx"):
         if not re.fullmatch(r"[0-9a-f]{64}", files.get(k, {}).get("sha256", "")):
             fail(f"models_manifest: no sha256 for {k}")
+    oc = load(root, "onnx_check.json")  # int8 vs GPU predictions on real test rows (ml.onnx_check)
+    # int8 must keep what the model is used for: the event-type argmax, and the eps_dir ranking (AUC).
+    # eps_dir probabilities sit near 0.5, so side-of-0.5 agreement is too twitchy to gate on.
+    ea = oc["event_type_int8"]
+    if ea["argmax_agree_vs_gpu"] < 0.9 or ea["accuracy_gpu"] - ea["accuracy_int8"] > 0.05:
+        fail(f"int8 event_type drifts from GPU: agree {ea['argmax_agree_vs_gpu']}, acc {ea['accuracy_int8']} vs {ea['accuracy_gpu']}")
+    eb = oc["eps_dir_int8"]
+    if eb["corr_vs_gpu"] < 0.9 or abs(eb["auc_int8"] - eb["auc_gpu"]) > 0.02:
+        fail(f"int8 eps_dir drifts from GPU: corr {eb['corr_vs_gpu']}, auc {eb['auc_int8']} vs {eb['auc_gpu']}")
     g = load(root, "gpu_time.json")
     if not 0 < g["total_gpu_hours"] < 6:
         fail(f"gpu_time total_gpu_hours={g['total_gpu_hours']} not in (0, 6)")

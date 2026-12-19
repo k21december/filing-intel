@@ -4,8 +4,9 @@
 
 Why the settings: the first run quantized inside Kaggle with onnxruntime defaults (per-tensor
 int8 on every MatMul and the embedding Gather). That model agreed with torch on only 43% of
-test rows. Here we quantize only MatMul weights, per output channel, with reduce_range (7-bit
-weights), which avoids the u8*s8 overflow onnxruntime warns about on CPUs without VNNI.
+test rows. Here we quantize only MatMul weights, per output channel, full 8-bit range.
+A 150-row test on task (b) (BUILDLOG 2026-12-18) compared: per-channel + reduce_range corr 0.47 with
+the GPU probabilities, per-tensor 0.86, per-channel 0.92 (AUC 0.672 vs GPU 0.673), so per-channel it is.
 Embeddings, LayerNorm and softmax stay fp32. ml.onnx_check then measures agreement with the
 GPU predictions on real test rows.
 """
@@ -39,7 +40,7 @@ def export(model_dir: str, out: str, max_len: int = 512):
                           input_names=["input_ids", "attention_mask"], output_names=["logits"],
                           dynamic_axes={"input_ids": {0: "b", 1: "s"}, "attention_mask": {0: "b", 1: "s"},
                                         "logits": {0: "b"}})
-        quantize_dynamic(fp32, out, weight_type=QuantType.QInt8, per_channel=True, reduce_range=True,
+        quantize_dynamic(fp32, out, weight_type=QuantType.QInt8, per_channel=True, reduce_range=False,
                          op_types_to_quantize=["MatMul"])
     return out
 

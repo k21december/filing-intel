@@ -1,0 +1,26 @@
+{
+ "kernels": {
+  "a": {
+   "gpu": "Tesla T4",
+   "wall_seconds": 277.3
+  },
+  "a_run1": {
+   "gpu": "Tesla T4",
+   "wall_seconds": 308.6
+  },
+  "b": {
+   "gpu": "Tesla T4",
+   "wall_seconds": 1740.6
+  },
+  "b_err": {
+   "gpu": "Tesla T4",
+   "wall_seconds": 55.0
+  },
+  "b_run1": {
+   "gpu": "Tesla T4",
+   "wall_seconds": 1876.6
+  }
+ },
+ "total_gpu_hours": 1.182806,
+ "source": "wall_seconds from run_log_<task>.json inside each Kaggle GPU kernel; failed runs use the last kernel log timestamp"
+}

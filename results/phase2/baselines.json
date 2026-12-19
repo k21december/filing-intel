@@ -1,0 +1,13 @@
+{
+ "task_a_tfidf_logreg": {
+  "C": 16.0,
+  "n_features": 207304,
+  "test_macro_f1": 0.803311,
+  "val_macro_f1": 0.910442
+ },
+ "task_b_xgboost_pooled": {
+  "auc": 0.651252,
+  "n": 19511,
+  "source": "sec-earnings-pipeline results/predictions.csv p_model"
+ }
+}

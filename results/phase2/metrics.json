@@ -1,0 +1,87 @@
+{
+  "task_a": {
+    "accuracy": 0.950707,
+    "baseline_accuracy": 0.949795,
+    "baseline_macro_f1": 0.803311,
+    "baseline_per_class_f1": {
+      "1.01": 0.84878,
+      "2.02": 0.987586,
+      "2.03": 0.444444,
+      "5.02": 0.932331,
+      "5.07": 0.901408,
+      "7.01": 0.869565,
+      "8.01": 0.879012,
+      "9.01-only": 0.666667,
+      "other": 0.7
+    },
+    "macro_f1": 0.741066,
+    "n_test": 2191,
+    "n_train": 8582,
+    "per_class_f1": {
+      "1.01": 0.801887,
+      "2.02": 0.991412,
+      "2.03": 0.0,
+      "5.02": 0.992481,
+      "5.07": 0.985075,
+      "7.01": 0.827907,
+      "8.01": 0.819753,
+      "9.01-only": 0.470588,
+      "other": 0.780488
+    },
+    "test_class_counts": {
+      "1.01": 97,
+      "2.02": 1456,
+      "2.03": 7,
+      "5.02": 200,
+      "5.07": 66,
+      "7.01": 114,
+      "8.01": 199,
+      "9.01-only": 8,
+      "other": 44
+    }
+  },
+  "task_b": {
+    "accuracy": 0.61542,
+    "auc": 0.612314,
+    "auc_diff": -0.039191,
+    "auc_diff_ci": [
+      -0.048462,
+      -0.029921
+    ],
+    "auc_diff_method": "DeLong paired, text minus XGBoost, 95% CI",
+    "auc_diff_pvalue": 0.0,
+    "f1": 0.720886,
+    "fusion_auc": 0.653246,
+    "fusion_minus_xgb_auc": 0.002895,
+    "fusion_minus_xgb_ci": [
+      -0.000708,
+      0.006498
+    ],
+    "fusion_n": 17607,
+    "leakage_violations": 0,
+    "leaky_ceiling_auc": 0.817154,
+    "leaky_ceiling_note": "NOT a result: input is the release at cutoff_ts, which prints the labelled EPS",
+    "leaky_n": 8597,
+    "n_scored": 19338,
+    "positive_rate": 0.609887,
+    "scored_test_years": [
+      2015,
+      2016,
+      2017,
+      2018,
+      2019,
+      2020,
+      2021,
+      2022,
+      2023,
+      2024,
+      2025,
+      2026
+    ],
+    "text_auc_fusion_rows": 0.618098,
+    "xgb_accuracy_same_rows": 0.64381,
+    "xgb_auc_fusion_rows": 0.650351,
+    "xgb_auc_same_rows": 0.651506,
+    "xgb_f1_same_rows": 0.738913
+  }
+}

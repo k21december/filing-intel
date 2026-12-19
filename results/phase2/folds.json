@@ -94,5 +94,238 @@
    "train_label_ts_before": "2021-01-01T00:00:00Z",
    "n_train_rows": 11814
   }
+ ],
+ "fusion": [
+  {
+   "fold": "fusion_2016",
+   "train_test_years": [
+    2015
+   ],
+   "scored_test_years": [
+    2016
+   ],
+   "train_label_ts_before": "2016-01-01T00:00:00Z",
+   "n_train_rows": 1700,
+   "coef": [
+    1.263449,
+    0.764808
+   ],
+   "intercept": -0.973764
+  },
+  {
+   "fold": "fusion_2017",
+   "train_test_years": [
+    2015,
+    2016
+   ],
+   "scored_test_years": [
+    2017
+   ],
+   "train_label_ts_before": "2017-01-01T00:00:00Z",
+   "n_train_rows": 3429,
+   "coef": [
+    0.918546,
+    1.239969
+   ],
+   "intercept": -0.906935
+  },
+  {
+   "fold": "fusion_2018",
+   "train_test_years": [
+    2015,
+    2016,
+    2017
+   ],
+   "scored_test_years": [
+    2018
+   ],
+   "train_label_ts_before": "2018-01-01T00:00:00Z",
+   "n_train_rows": 5182,
+   "coef": [
+    0.969849,
+    0.9773
+   ],
+   "intercept": -0.689896
+  },
+  {
+   "fold": "fusion_2019",
+   "train_test_years": [
+    2015,
+    2016,
+    2017,
+    2018
+   ],
+   "scored_test_years": [
+    2019
+   ],
+   "train_label_ts_before": "2019-01-01T00:00:00Z",
+   "n_train_rows": 6932,
+   "coef": [
+    0.95558,
+    0.125351
+   ],
+   "intercept": -0.043219
+  },
+  {
+   "fold": "fusion_2020",
+   "train_test_years": [
+    2015,
+    2016,
+    2017,
+    2018,
+    2019
+   ],
+   "scored_test_years": [
+    2020
+   ],
+   "train_label_ts_before": "2020-01-01T00:00:00Z",
+   "n_train_rows": 8677,
+   "coef": [
+    0.725814,
+    0.250641
+   ],
+   "intercept": -0.134372
+  },
+  {
+   "fold": "fusion_2021",
+   "train_test_years": [
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020
+   ],
+   "scored_test_years": [
+    2021
+   ],
+   "train_label_ts_before": "2021-01-01T00:00:00Z",
+   "n_train_rows": 10432,
+   "coef": [
+    0.74001,
+    0.275159
+   ],
+   "intercept": -0.187926
+  },
+  {
+   "fold": "fusion_2022",
+   "train_test_years": [
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "scored_test_years": [
+    2022
+   ],
+   "train_label_ts_before": "2022-01-01T00:00:00Z",
+   "n_train_rows": 12075,
+   "coef": [
+    0.633959,
+    0.244933
+   ],
+   "intercept": 0.015385
+  },
+  {
+   "fold": "fusion_2023",
+   "train_test_years": [
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022
+   ],
+   "scored_test_years": [
+    2023
+   ],
+   "train_label_ts_before": "2023-01-01T00:00:00Z",
+   "n_train_rows": 13540,
+   "coef": [
+    0.576536,
+    0.28973
+   ],
+   "intercept": -0.039771
+  },
+  {
+   "fold": "fusion_2024",
+   "train_test_years": [
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023
+   ],
+   "scored_test_years": [
+    2024
+   ],
+   "train_label_ts_before": "2024-01-01T00:00:00Z",
+   "n_train_rows": 15012,
+   "coef": [
+    0.611821,
+    0.318377
+   ],
+   "intercept": -0.079121
+  },
+  {
+   "fold": "fusion_2025",
+   "train_test_years": [
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024
+   ],
+   "scored_test_years": [
+    2025
+   ],
+   "train_label_ts_before": "2025-01-01T00:00:00Z",
+   "n_train_rows": 16483,
+   "coef": [
+    0.615648,
+    0.310348
+   ],
+   "intercept": -0.046754
+  },
+  {
+   "fold": "fusion_2026",
+   "train_test_years": [
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025
+   ],
+   "scored_test_years": [
+    2026
+   ],
+   "train_label_ts_before": "2026-01-01T00:00:00Z",
+   "n_train_rows": 17955,
+   "coef": [
+    0.630402,
+    0.309918
+   ],
+   "intercept": -0.034343
+  }
  ]
 }

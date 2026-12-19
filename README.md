@@ -7,7 +7,8 @@ Architecture and the per-phase plan are in [PLAN.md](PLAN.md). This README cover
 
 | Phase | State |
 | --- | --- |
-| 1: local Redpanda stream → S3, Terraform, tested `make destroy` | Code, tests and gate are done. The AWS steps (`make phase1-aws`) haven't run yet, because this build session had no AWS credentials in its environment. See [Phase 1: what's left](#phase-1-whats-left). |
+| 1: local Redpanda stream → S3, Terraform, tested `make destroy` | Done. A 5-minute live run wrote 139/139 filings to S3 (`results/phase1/stream_run.json`); destroy-and-recreate log in `results/phase1/destroy_test.log`. |
+| 2: 8-K text dataset, DistilBERT on Kaggle GPU vs XGBoost | Models trained and every metric recomputed locally; gate passes except one item: the int8 models aren't on Hugging Face yet, because `HF_TOKEN` is read-only. See [Phase 2: what's left](#phase-2-whats-left). |
 
 ## Phase 1: local stream to S3
 
@@ -80,4 +81,63 @@ make live            # = timeout 9m bash scripts/stream_run.sh: broker up, 5-min
 make up / make destroy
 bash scripts/check_phase1.sh [--offline|--self-test]
 bash scripts/cost_guard.sh    # AWS cost, at most one CE call per UTC day
+```
+
+## Phase 2: 8-K text models vs XGBoost
+
+Two DistilBERT fine-tunes on 8-K text, trained on a Kaggle T4 GPU. Every number below is recomputed locally with sklearn (`ml/metrics.py`) from the committed per-row predictions in `results/phase2/*.csv.gz`. The source of truth is `results/phase2/metrics.json`, and the gate re-derives it to 1e-6.
+
+### Results
+
+| Task | Text model (DistilBERT) | Comparison | Verdict |
+| --- | --- | --- | --- |
+| (a) 8-K event type, 9 classes, test 2024-2026, n=2,191 | macro-F1 **0.741**, accuracy 0.951 | TF-IDF + logistic regression: macro-F1 **0.803**, accuracy 0.950 | **Loses on macro-F1.** It ties on accuracy. The gap is entirely the two tiny classes, 2.03 (7 test rows, F1 0.00 vs 0.44) and 9.01-only (8 rows, 0.47 vs 0.67). |
+| (b) YoY EPS direction, walk-forward 2015-2026, n=19,338 | AUC **0.612**, accuracy 0.615, F1 0.721 | XGBoost `p_model` on the *same* 19,338 rows: AUC **0.652**, accuracy 0.644, F1 0.739 | **Loses.** AUC difference −0.039, DeLong 95% CI [−0.048, −0.030]. |
+| (b) late fusion: logistic on [XGBoost prob, text prob], fit walk-forward | AUC **0.653** (n=17,607) | XGBoost on those rows: 0.650 | **Tie.** +0.003, 95% CI [−0.001, +0.006] includes 0. |
+| (b) *leaky ceiling* (NOT a result) | AUC 0.817 (n=8,597) | | This model is fed the release at `cutoff_ts`, which prints the EPS being predicted. It shows how big the leakage trap is. It is never used as a headline number. |
+
+The honest summary: last quarter's earnings release alone predicts next quarter's YoY EPS direction better than chance (0.61), but worse than the XGBoost fundamentals model (0.65). Adding it to XGBoost doesn't measurably help. The leaky ceiling (0.82) is why the leakage rule matters: a careless join would have reported "text beats XGBoost by 0.17".
+
+### How the data is built, and why
+
+- **Labels and split** come from `sec-earnings-pipeline/results/predictions.csv`. It is copied to `data/`, and its SHA-256 is in `results/phase2/inputs_manifest.json`. The gate re-hashes it.
+- **Fetching** (`ml/fetch_8k.py`) reads each CIK's EDGAR submissions JSON plus its older `files` pages. It downloads each filing's full-submission `.txt` (one request instead of three), takes the 8-K body and EX-99.1 from it, strips the HTML and caches gzip text with a resumable manifest. It runs at ≤8 req/s through a shared token bucket, with the SEC User-Agent. Failures are logged; each request is retried at most twice.
+- **Leakage rule (task b).** The input is the company's most recent *earlier* Item 2.02 release (last quarter's), truncated to 512 tokens. Every row stores the source accession and `src_accepted_ts`. The gate re-checks `src_accepted_ts < cutoff_ts` on all 19,338 rows (0 violations). This also matches the live use in Phases 4-5: a new release is scored as a forecast of the *next* quarter, whose EPS isn't public yet.
+- **Walk-forward (task b).** It retrains every 3 years to fit the GPU budget. The models are `text_2015`, `text_2018`, `text_2021` and `text_2024`, and each scores its own year plus the next two. A model scoring year Y trains only on rows with `test_year < Y` (labels before Jan 1 of Y). Rows with `period_end` before 2015 (`test_year` 2014, 1,382 rows) are used as history for training only. Validation is the last 15% of each training window by time, used for early stopping. `results/phase2/folds.json` lists every fold's train and scored years, and the gate asserts that no fold trains on its scored year or later. Retraining every 3 years means the later years in a block use a slightly staler model than XGBoost's yearly retrain did, a small handicap for text.
+- **Task (a) labels.** The primary item is the first item in EDGAR's `items` field that isn't 9.01. A filing whose only item is 9.01 is "9.01-only". Item codes outside the top 8 by frequency become "other". `Item x.xx` headers and the official item titles are masked with a regex (`ml/masking.py`, unit-tested), so the model can't just read the answer off the header. The gate checks 200 sampled training texts for unmasked headers.
+- **Task (a) split** is by acceptance year: train ≤2022, val 2023, test 2024-2026.
+
+### Training (Kaggle)
+
+- distilbert-base-uncased, max_len 512, fp16, lr 3e-5, up to 3 epochs with early stopping on validation. The kernels are in `ml/kaggle/`, and the data goes up as a private Kaggle dataset holding only text and labels.
+- GPU time: **1.18 h** total, including the superseded and failed runs (`results/phase2/gpu_time.json`), well under the 6 h cap. Training never runs locally. The kernel refuses to start without a GPU.
+- Embeddings for Phase 3: the mean-pooled last hidden state of the task (a) model, float16 `[N, 768]` plus an index CSV. They are in `data/kaggle_out/a/` (git-ignored).
+
+### int8 ONNX models
+
+The models are exported locally from the fine-tuned fp16 weights (`ml/export_onnx.py`), then quantized with onnxruntime `quantize_dynamic`: MatMul weights only, per output channel, full 8-bit range. Embeddings and LayerNorm stay fp32.
+
+- The first attempt quantized inside Kaggle with defaults (per-tensor, every op). That model agreed with the GPU on only 43% of event-type predictions, so the export moved local and the settings were compared on real test rows.
+- `ml/onnx_check.py` scores 1,000 test rows per task on CPU against the GPU predictions (`results/phase2/onnx_check.json`). Event type: argmax agrees on 94.8% of rows, accuracy 0.888 vs 0.917 on GPU. EPS direction: the probabilities correlate with GPU at 0.946, AUC 0.629 vs 0.631. The gate requires agreement ≥ 0.90, an accuracy drop ≤ 0.05, correlation ≥ 0.90 and |ΔAUC| ≤ 0.02.
+- An earlier 80-row check gave AUC 0.695 and then 0.632 on the same file. At 80 rows the AUC noise is about ±0.06, so the check now uses 1,000 rows (about 2 minutes on an idle 8-core CPU).
+
+### Deviations from the brief (and why)
+
+- **Task (a) size: 11,511 filings, not ~60k.** The sample was cut to 30k to halve download and GPU time. Training ran on the 11,511 sampled filings whose text had finished downloading by then (8,582 train / 738 val / 2,191 test). More data would mostly help the rare classes (2.03, 9.01-only), which is exactly where DistilBERT lost to TF-IDF.
+- **Retraining every 3 years**, not every year (the brief allows 2 or 3), to keep GPU time bounded.
+- **The ONNX export runs locally from Kaggle-trained weights**, not inside the kernel, for the int8 accuracy reason above. Training itself stays on the GPU.
+
+### Phase 2: what's left
+
+- **Upload the int8 models to Hugging Face.** The `HF_TOKEN` in the environment is fine-grained with only `repo.content.read`, so creating `k21december/filing-intel-models` returns 403. With a token that can create and write repos, run `python -m ml.upload_hf`. It writes `results/phase2/models_manifest.json` with the SHA-256 hashes, and then `bash scripts/check_phase2.sh` passes.
+
+### Gate: `scripts/check_phase2.sh`
+
+`--offline` runs the Phase 1 gate (offline) and pytest. It then recomputes `metrics.json` from the committed per-row CSVs (tolerance 1e-6, including XGBoost on the same rows from `p_model`), re-hashes the inputs and re-checks leakage on every row. It also checks the fold manifest, that all task (a) classes are present and that the int8 agreement thresholds hold, and runs a secret scan. The default (online) mode also verifies the private HF repo. `--self-test` plants four breaks: a source release at exactly `cutoff_ts`, a fold that trains on its own year, the AUC nudged by 1e-4, and an unmasked `Item 2.02`. It passes only if all four are caught.
+
+```
+python -m ml.metrics            # recompute results/phase2/metrics.json from per-row predictions
+python -m ml.onnx_check         # int8 vs GPU agreement, 1,000 rows/task
+python -m ml.upload_hf          # needs a write-scoped HF_TOKEN
+bash scripts/check_phase2.sh --offline   # or no flag for the online check
 ```
