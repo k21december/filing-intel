@@ -1,0 +1,25 @@
+name: filing_intel
+version: "1.0.0"
+config-version: 2
+profile: filing_intel
+
+model-paths: ["models"]
+test-paths: ["tests"]
+target-path: target
+clean-targets: [target]
+
+flags:
+  send_anonymous_usage_stats: false
+  version_check: false
+
+vars:
+  forms: ["8-K", "8-K/A", "10-Q", "10-Q/A"]
+  # model (a) classes (results/phase2/models_manifest -> event_type_labels.json) + '10-Q' (not model-scored)
+  event_types: ["1.01", "2.02", "2.03", "5.02", "5.07", "7.01", "8.01", "9.01-only", "other", "10-Q"]
+
+models:
+  filing_intel:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table

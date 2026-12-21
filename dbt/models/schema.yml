@@ -1,0 +1,49 @@
+version: 2
+
+models:
+  - name: stg_scored_filings
+    description: Typed view of RAW.SCORED_FILINGS, one row per accession.
+    columns:
+      - name: accession
+        tests: [unique, not_null]
+      - name: accepted_ts_utc
+        tests: [not_null]
+      - name: form
+        tests:
+          - accepted_values: {arguments: {values: "{{ var('forms') }}"}}
+
+  - name: filing_events
+    description: One row per filing with event type, eps_up_prob and its decile within test_year.
+    columns:
+      - name: accession
+        tests: [unique, not_null]
+      - name: form
+        tests:
+          - not_null
+          - accepted_values: {arguments: {values: "{{ var('forms') }}"}}
+      - name: event_type
+        tests:
+          - not_null
+          - accepted_values: {arguments: {values: "{{ var('event_types') }}"}}
+      - name: eps_up_decile
+        tests:
+          - accepted_values: {arguments: {values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], quote: false}}
+
+  - name: signal_thresholds
+    columns:
+      - name: signal_year
+        tests: [unique, not_null]
+
+  - name: daily_signals
+    description: One row per accepted date (ET) x ticker.
+    columns:
+      - name: accepted_date_et
+        tests: [not_null]
+      - name: ticker
+        tests:
+          - not_null
+          - relationships: {arguments: {to: ref('filing_events'), field: ticker}}
+      - name: signal
+        tests:
+          - not_null
+          - accepted_values: {arguments: {values: [-1, 0, 1], quote: false}}

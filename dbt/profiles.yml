@@ -1,0 +1,17 @@
+# Credentials only via env vars + the key file path; nothing literal (checked by scripts/check_phase4.sh).
+filing_intel:
+  target: prod
+  outputs:
+    prod:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      # the env var holds '~/...'; the adapter does not expand '~'
+      private_key_path: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH') | replace('~', env_var('HOME')) }}"
+      role: FI_ROLE
+      database: FILING_INTEL
+      warehouse: FI_WH
+      schema: ANALYTICS
+      threads: 4
+      connect_timeout: 30
+      query_tag: filing-intel-dbt

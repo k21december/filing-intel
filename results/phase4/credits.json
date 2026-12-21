@@ -1,0 +1,9 @@
+{
+ "credits_after": 0.06,
+ "credits_before": 0.06,
+ "credits_used_phase4_dbt": 0.0,
+ "fi_wh_after": "ADAPTIVE_IDLE",
+ "limit": 8,
+ "note": "FI_MON used_credits; Snowflake updates it with a lag of up to a few hours",
+ "quota": 10.0
+}

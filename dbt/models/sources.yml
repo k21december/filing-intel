@@ -1,0 +1,8 @@
+version: 2
+sources:
+  - name: raw
+    schema: RAW
+    tables:
+      - name: scored_filings
+        identifier: SCORED_FILINGS
+        description: Loaded by ml/load_snowflake.py (backtest + stream + lambda rows; may repeat an accession).
