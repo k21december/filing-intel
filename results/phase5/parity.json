@@ -1,0 +1,37 @@
+{
+ "image": "filing-intel-scorer:scorer-07aa5dc-96d3c532",
+ "image_id": "sha256:e7b912a58fdea617150808b0e257a1fd2d1dffbd122ae6f7a265fefbf3348355",
+ "tolerance": 1e-06,
+ "n_fixtures": 3,
+ "max_abs_diff": 0.0,
+ "pass": true,
+ "fixtures": [
+  {
+   "id": "8k_202",
+   "accession": "0000779544-26-000042",
+   "form": "8-K",
+   "event_type": "2.02",
+   "eps_up_prob": 0.266248,
+   "max_abs_diff": 0.0,
+   "labels_and_hashes_equal": true
+  },
+  {
+   "id": "8k_101",
+   "accession": "0000037996-26-000222",
+   "form": "8-K",
+   "event_type": "1.01",
+   "eps_up_prob": null,
+   "max_abs_diff": 0.0,
+   "labels_and_hashes_equal": true
+  },
+  {
+   "id": "10q",
+   "accession": "0000015847-26-000055",
+   "form": "10-Q",
+   "event_type": "10-Q",
+   "eps_up_prob": null,
+   "max_abs_diff": 0.0,
+   "labels_and_hashes_equal": true
+  }
+ ]
+}

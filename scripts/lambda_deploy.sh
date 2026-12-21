@@ -32,6 +32,7 @@ aws lambda wait function-updated-v2 --function-name filing-intel-scorer
 OTHERS=$(aws ecr describe-images --repository-name filing-intel \
   --query "imageDetails[?imageDigest!='$DIGEST'].imageDigest" --output text)
 for d in $OTHERS; do aws ecr batch-delete-image --repository-name filing-intel --image-ids imageDigest="$d" >/dev/null; done
+$DOCKER logout "${REPO%%/*}" >/dev/null 2>&1 || true  # drop the 12 h ECR token from /root/.docker
 RESOLVED=$(aws lambda get-function --function-name filing-intel-scorer --query Code.ResolvedImageUri --output text)
 [[ "$RESOLVED" == *"@$DIGEST" ]] || { echo "Lambda runs $RESOLVED, expected $DIGEST"; exit 1; }
 SMOKE=$(mktemp)
