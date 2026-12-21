@@ -129,7 +129,7 @@ The models are exported locally from the fine-tuned fp16 weights (`ml/export_onn
 
 ### Phase 2: what's left
 
-- **Upload the int8 models to Hugging Face.** The `HF_TOKEN` in the environment is fine-grained with only `repo.content.read`, so creating `k21december/filing-intel-models` returns 403. With a token that can create and write repos, run `python -m ml.upload_hf`. It writes `results/phase2/models_manifest.json` with the SHA-256 hashes, and then `bash scripts/check_phase2.sh` passes.
+- **Upload the int8 models to Hugging Face.** The `HF_TOKEN` in the environment is fine-grained with only `repo.content.read`, so creating `k21december/filing-intel-models` returns 403. `results/phase2/models_manifest.json` is already committed with the local SHA-256 hashes, file sizes and headline metrics of both int8 models (`python -m ml.upload_hf --manifest-only`, no retraining), with `hf_uploaded: false`. `bash scripts/check_phase2.sh --offline` passes. The online gate still fails, on purpose, until the files really are on HF: with a token that can create and write repos, run `python -m ml.upload_hf`. It uploads, sets `hf_uploaded: true`, and then the online gate compares the remote LFS hashes against the manifest.
 
 ### Gate: `scripts/check_phase2.sh`
 

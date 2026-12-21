@@ -150,6 +150,8 @@ def artifacts(root):
 def hf_online(root):
     from huggingface_hub import HfApi
     m = load(root, "models_manifest.json")
+    if m.get("hf_uploaded") is not True:
+        fail(f"models not uploaded to {m['hf_repo']} (hf_uploaded=false): run python -m ml.upload_hf with a write-scoped HF_TOKEN")
     info = HfApi().model_info(m["hf_repo"], files_metadata=True)
     if not info.private:
         fail(f"HF repo {m['hf_repo']} is not private")

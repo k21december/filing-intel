@@ -1,0 +1,56 @@
+{
+ "files": {
+  "eps_dir_int8.onnx": {
+   "bytes": 139067595,
+   "path": "eps_dir_int8.onnx",
+   "sha256": "4c789f5ce298d315b27ebdeaeea15ab8185457f519ea25ed30773f6aed96a446"
+  },
+  "event_type_int8.onnx": {
+   "bytes": 139073034,
+   "path": "event_type_int8.onnx",
+   "sha256": "f5457281db28eca90325ee1939d716ab22c2db195746adb21d9e0a9c0c643653"
+  },
+  "event_type_labels.json": {
+   "bytes": 91,
+   "path": "event_type_labels.json",
+   "sha256": "fa44cf59fdbecf62e4993506005e4cbc718c12dc4afe233ad69716afaf5c1009"
+  },
+  "tokenizer/tokenizer.json": {
+   "bytes": 711494,
+   "path": "tokenizer/tokenizer.json",
+   "sha256": "435667fab0c06c165b1283ecb422497c37124f2d6a35b2ac73dc876332fc9518"
+  },
+  "tokenizer/tokenizer_config.json": {
+   "bytes": 351,
+   "path": "tokenizer/tokenizer_config.json",
+   "sha256": "e1c2a61a99bda00f6c55303a210b30e2f92dcf8b555e215812e2eb583e177ffd"
+  }
+ },
+ "hf_repo": "k21december/filing-intel-models",
+ "hf_uploaded": false,
+ "models": {
+  "eps_dir_int8.onnx": {
+   "auc_gpu": 0.631483,
+   "auc_int8": 0.629112,
+   "base": "distilbert-base-uncased",
+   "corr_vs_gpu": 0.946017,
+   "max_abs_prob_diff_vs_gpu": 0.318264,
+   "mean_abs_prob_diff_vs_gpu": 0.039949,
+   "n": 1000,
+   "side_of_0.5_agree": 0.923,
+   "task": "b: next-quarter YoY diluted EPS direction",
+   "walk_forward_auc_gpu": 0.612314
+  },
+  "event_type_int8.onnx": {
+   "accuracy_gpu": 0.917,
+   "accuracy_int8": 0.888,
+   "argmax_agree_vs_gpu": 0.948,
+   "base": "distilbert-base-uncased",
+   "n": 1000,
+   "task": "a: 8-K event type (9 classes)",
+   "test_macro_f1_gpu": 0.741066
+  }
+ },
+ "note": "ml/export_onnx.py: onnxruntime quantize_dynamic, MatMul only, per-channel QInt8, full range; agreement in results/phase2/onnx_check.json",
+ "private": true
+}
