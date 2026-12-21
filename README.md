@@ -11,6 +11,7 @@ Architecture and the per-phase plan are in [PLAN.md](PLAN.md). This README cover
 | 2: 8-K text dataset, DistilBERT on Kaggle GPU vs XGBoost | Done. Models trained on Kaggle GPU (1.18 h), every metric recomputed locally, int8 ONNX models in the private HF repo `k21december/filing-intel-models` with matching SHA-256; `bash scripts/check_phase2.sh` passes. |
 | 3: CUDA cosine top-k kernel, correctness vs torch, Kaggle T4 benchmark | Done. 158/158 correctness cases pass on a Tesla T4; kernel beats torch for one query (1.37-3.1x at k<=10) and loses for batches; neighbour precision@10 0.928 vs 0.334 chance. `bash scripts/check_phase3.sh` passes. |
 | 4: Snowflake RAW load, dbt staging → marts with tests | Done. 21,125 rows (21,026 filings) in `RAW.SCORED_FILINGS`; `dbt build` 26/26 nodes pass, 22 of them tests (`results/dbt/run_results.json`); marts exported to `results/dbt/` and an independent pandas recompute of `daily_signals` matches exactly (20,979 rows); FI_MON at 0.06 of 8 credits. `bash scripts/check_phase4.sh` passes. |
+| 5: Lambda scorer on a bounded schedule, EDGAR-to-scored-row latency | In progress. Image deployed (digest in `results/phase5/deploy.json`, RIE parity max diff 0.0); schedule DISABLED; watchdog armed for the window starting 2026-12-22 08:00 ET. |
 
 ## Phase 1: local stream to S3
 
@@ -50,7 +51,7 @@ stream/producer.py ── JSON keyed by accession ──> Redpanda topic filings
 
 - Every resource gets `project=filing-intel` through the provider's `default_tags`. AWS provider is pinned to `= 6.27.0` and Terraform to `~> 1.9.0` (1.9.8 in `~/bin`). Lock files are committed; state stays local and git-ignored.
 - ECR: scan on push. The lifecycle policy expires untagged images after 1 day and keeps only the newest image.
-- Lambda `filing-intel-scorer`: 512 MB, 60 s timeout, async retries 0, logs to `/aws/lambda/filing-intel-scorer` with 7-day retention. The role may only write logs to `/aws/lambda/filing-intel*` and get/put objects in the bucket.
+- Lambda `filing-intel-scorer`: 1536 MB since Phase 5 (512 MB with the placeholder), 60 s timeout, async retries 0, logs to `/aws/lambda/filing-intel-scorer` with 7-day retention. The role may only write logs to `/aws/lambda/filing-intel*` and get/put objects in the bucket.
 - EventBridge rule `filing-intel-schedule` is `rate(1 minute)` and is created **DISABLED**. It only gets enabled for the Phase 5 latency window.
 - **Deviation: no reserved concurrency.** PLAN.md asked for reserved concurrency 1. This account's Lambda concurrency limit is 10 and AWS always keeps 10 unreserved, so AWS rejects any reservation. Overlap stays small anyway, because the rule fires once a minute and the timeout is 60 s, and a failed run is not retried (`maximum_retry_attempts = 0`); the next tick covers it.
 - **Deviation: log group via scoped CLI calls, not `aws_cloudwatch_log_group`.** The bot's IAM policy denies `logs:DescribeLogGroups` (an account-wide call that can't be scoped to a name), and the Terraform provider uses it to read a log group back. So `infra/app` creates and deletes the group in a `terraform_data` resource with create/destroy provisioners that only call `create-log-group`, `tag-log-group`, `put-retention-policy` and `delete-log-group` on that one name. Terraform still owns its lifecycle (`make destroy` removes it). The cost is that `terraform plan` can't spot drift on it, so the gate checks its `project` tag directly.
@@ -324,3 +325,43 @@ bash scripts/phase4_build.sh            # load + dbt build + export (SKIP_LOAD=1
 python scripts/recompute_daily_signals.py
 bash scripts/check_phase4.sh            # --offline / --self-test
 ```
+
+## Phase 5: Lambda scorer and EDGAR-to-scored-row latency
+
+```
+EventBridge rate(1 min) ──► Lambda filing-intel-scorer (container, 1536 MB, 60 s timeout)
+   (ENABLED only in the      ├─ DEADLINE_UTC passed? -> disable own rule, return
+    measurement window)      ├─ state/seen.json (S3)  ── accessions already handled
+                             ├─ stream/edgar_feed.py  ── 8-K + 10-Q current feeds, 8 req/s bucket
+                             ├─ .hdr.sgml + text      ── ACCEPTANCE-DATETIME ET -> UTC
+                             ├─ ml/scoring.py         ── int8 ONNX, same rules as Phase 4
+                             └─► s3://filing-intel-38d1bbd7/scored/yyyy/mm/dd/{accession}.json.gz
+local box: scripts/latency_window.sh (setsid) enables the rule at window start, disables it at the end
+```
+
+### Design choices, and why
+
+- **The Lambda polls EDGAR itself** (PLAN.md decision): Redpanda runs on this laptop, and Lambda can't reach it without a tunnel or an always-on host. Both paths use the same `stream/edgar_feed.py`, copied into the image at build time, so the feed is parsed one way.
+- **Scored rows only.** The Lambda writes one gzip JSON row per filing to `scored/` and never writes `raw/`. The local stream owns `raw/`, and the Lambda needs only the score and its timestamps. Each row holds accession, cik, form, items, `edgar_accepted_ts`, `feed_updated_ts`, `fetched_ts`, `scored_ts`, event type and probabilities, `eps_up_prob`, and both model SHA-256s.
+- **Same scoring code as Phase 4.** `ml/scoring.py` goes into the image unchanged. Model (b) runs only on 8-Ks with Item 2.02, 10-Qs get no model score, and there's no torch, only onnxruntime + tokenizers. `scripts/lambda_local.py parity` runs the built image under the Lambda runtime interface emulator and scores 3 fixture filings (an 8-K 2.02, an 8-K 1.01 and a 10-Q). It compares them with `ml/scoring.py` run locally. Max abs diff 0.0, tolerance 1e-6 (`results/phase5/parity.json`).
+- **Models baked into the image.** A build stage downloads them from the private HF repo, and `HF_TOKEN` comes in as a BuildKit secret mount, so it never lands in a layer or an ENV. The SHA-256 of every file is checked against the Phase 2 manifest. The token-holding stage is never pushed. Downloading at cold start would add seconds and put the token in the Lambda env.
+- **Immutable tags.** The tag is the git SHA plus a hash of the build context. The deploy script pushes it, points Terraform at it, deletes every other image in the repo, and checks that the Lambda's resolved digest equals the pushed one (`results/phase5/deploy.json`).
+- **Memory 1536 MB, from a local benchmark** (`results/phase5/memory_bench.json`, RIE with `--cpus = memory/1769` to mimic Lambda's CPU share). Warm scoring of one 8-K 2.02 took 632 ms at 1024 MB, 404 ms at 1536 MB and 310 ms at 2048 MB, with peak memory about 480 MB. 1536 MB buys most of the speedup. 2048 MB would cost 33% more GB-seconds for 94 ms. ONNX Runtime is pinned to 1 thread because Lambda's fractional vCPU made extra threads slower.
+- **Caps per invocation:** at most 25 filings, and no new filing is started with under 20 s left (timeout 60 s). The leftovers are picked up on the next tick, oldest first. A 403/429 that survives edgar_feed's 1+2+4 s backoff ends the invocation instead of retrying in a loop. A filing that keeps failing is marked seen after 3 tries, so it can't loop forever.
+- **Overlap-safe writes.** Scored objects are written with `IfNoneMatch='*'`. If two invocations overlap and pick up the same filing, the second write is rejected, and the first `scored_ts` stands.
+- **Two independent off switches.** (1) The Lambda's `DEADLINE_UTC` env var: past it, or when unset, the handler disables its own rule and returns. (2) `scripts/latency_window.sh` on this box: it enables the rule at the window start and disables it when ≥ 100 filings have been scored or the deadline passes, and also on SIGTERM, with the 72 h hard cap built in. Either one alone stops the spend. The watchdog is tested under `env -i HOME=$HOME PATH=/usr/bin:/bin` with aws/terraform stubbed (`tests/test_latency_window.py`). Credentials come only from the environment it inherits, and nothing writes them anywhere.
+- **The window runs on a weekday, 08:00-16:00 ET.** That's when 8-K volume is high. Phase 5 code was finished on Monday 2026-12-21 at 18:00 ET, outside that window, so the image went out with the rule DISABLED, and the watchdog was armed for Tuesday 2026-12-22 08:00 ET (13:00 UTC).
+
+### What the latency number includes, and what it doesn't
+
+`latency_s = scored_ts - edgar_accepted_ts` for each filing.
+
+- **Includes:** the delay before EDGAR's current feed lists the filing, then up to 60 s waiting for the next EventBridge tick (the poll gap, `fetched_ts - feed_updated_ts`, is reported separately), then queueing behind other filings in the same invocation (up to 25), any cold start, the header and text fetch from SEC, tokenization and ONNX scoring.
+- **Does not include:** the S3 PUT itself (`scored_ts` is taken just before it), the Snowflake load and dbt build, which run as batches (minutes to hours), and anything after EDGAR's acceptance stamp that EDGAR doesn't expose. The two clocks differ too: EDGAR stamps acceptance in whole seconds, ET; the Lambda stamps from AWS's NTP-synced clock.
+- **Excluded filings:** any filing accepted before the window started. Its latency measures backlog, not the pipeline. The count is reported as `excluded_accepted_outside_window`.
+- **Percentiles** use numpy's default linear interpolation. The gate recomputes median and p95 from `latency_rows.csv` in plain Python and requires them to match `latency.json` to 1e-6.
+
+### Deviations from the brief (and why)
+
+- **The image is 415 MB in ECR (compressed), over the 400 MB target.** The two int8 models are 139 MB each because Phase 2 kept the embeddings and LayerNorm in fp32 for accuracy (see the Phase 2 int8 notes). The Lambda base image is about 190 MB compressed, and our layers are pip packages (110 MB uncompressed, with onnxruntime's offline tooling and test suites stripped) plus the models. Getting under 400 MB would mean re-quantizing the embeddings and redoing the Phase 2 accuracy checks. That isn't worth it for 15 MB: it doesn't change cost, and the cold start is ~1 s of init.
+- **Two Lambda base layers aside, no extra AWS services:** state lives in one S3 object (no DynamoDB) and there's no reserved concurrency (see Phase 1).
