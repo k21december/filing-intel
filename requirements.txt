@@ -16,3 +16,5 @@ scipy==1.18.1
 # Phase 2 local int8 ONNX check (inference only)
 onnxruntime==1.23.2
 tokenizers==0.22.1
+# Phase 3 plot (scripts/plot_bench.py)
+matplotlib==3.10.7
