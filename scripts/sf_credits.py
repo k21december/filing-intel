@@ -1,5 +1,7 @@
 """Snowflake spend guard: print FI_MON used credits, exit 2 above the limit.
 
+`--suspend` suspends FI_WH (or, for an adaptive FI_WH, checks it is idle) and prints the state.
+
 SHOW RESOURCE MONITORS is a metadata query (cloud services only), so this
 never resumes FI_WH. Credentials come only from env vars + the key file.
 """
@@ -42,7 +44,31 @@ def used_credits() -> tuple[float, float]:
         return float(r["used_credits"]), float(r["credit_quota"])
 
 
+def suspend_wh(cur) -> str:
+    """Suspend FI_WH and return its idle state. FI_WH is an ADAPTIVE warehouse: Snowflake rejects
+    SUSPEND for those (no SUSPENDED state, billed per query), so for them 'suspended' means
+    0 running and 0 queued queries. Raises if FI_WH is still busy."""
+    import snowflake.connector
+    try:
+        cur.execute("ALTER WAREHOUSE FI_WH SUSPEND")
+    except snowflake.connector.errors.ProgrammingError as e:
+        # 90064: already suspended; 002008 'not supported on an Adaptive Warehouse'
+        if "Adaptive" not in str(e) and "suspended" not in str(e).lower():
+            raise
+    cur.execute("SHOW WAREHOUSES LIKE 'FI_WH'")
+    r = dict(zip([c[0].lower() for c in cur.description], cur.fetchone()))
+    if r["state"] == "SUSPENDED":
+        return "SUSPENDED"
+    if r.get("type") == "ADAPTIVE" and int(r["running"]) == 0 and int(r["queued"]) == 0:
+        return "ADAPTIVE_IDLE"
+    raise RuntimeError(f"FI_WH not suspended: state={r['state']} running={r['running']} queued={r['queued']}")
+
+
 def main() -> int:
+    if "--suspend" in sys.argv:
+        with connect() as con, con.cursor() as cur:
+            print(f"FI_WH {suspend_wh(cur)}")
+        return 0
     used, quota = used_credits()
     print(f"Snowflake FI_MON used_credits={used:.6f} quota={quota:g} limit={LIMIT:g}")
     if used > LIMIT:

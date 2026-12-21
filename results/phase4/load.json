@@ -1,0 +1,12 @@
+{
+ "rows": 21125,
+ "rows_after_dedupe": 21026,
+ "rows_by_source": {
+  "backtest": 20925,
+  "stream": 200
+ },
+ "rows_with_eps_up_prob": 19348,
+ "snowflake_rows": 21125,
+ "snowflake_table": "FILING_INTEL.RAW.SCORED_FILINGS",
+ "stream_raw_objects_scored": 200
+}
