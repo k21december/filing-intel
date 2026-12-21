@@ -61,3 +61,21 @@ TITLE_RE = re.compile(r"\b(?:" + "|".join(_flex(t) for t in ITEM_TITLES) + r")\b
 def mask(text: str) -> str:
     text = ITEM_RE.sub("[ITEM] ", text)
     return TITLE_RE.sub("[TITLE]", text)
+
+
+MAX_CHARS = 6000  # ~1.5k tokens; the tokenizer cuts to 512 on Kaggle
+
+
+def body_after_cover(main: str) -> str:
+    """Drop the 8-K cover page (SEC header, commission file no., checkboxes): start at the first Item header."""
+    m = ITEM_RE.search(main or "")
+    return main[m.start():] if m else (main or "")
+
+
+def task_a_text(doc) -> str:
+    return mask((body_after_cover(doc["main"]) + "\n\n" + (doc["ex99"] or ""))[:MAX_CHARS * 2])[:MAX_CHARS]
+
+
+def release_text(doc) -> str:
+    """Earnings press release: EX-99.1 if attached, else the 8-K body."""
+    return ((doc["ex99"] or "").strip() or body_after_cover(doc["main"]))[:MAX_CHARS]

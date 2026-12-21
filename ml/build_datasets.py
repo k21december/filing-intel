@@ -17,14 +17,13 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from ml.labels import FEATURES, TOP8, event_type, task_b_rows  # noqa: E402
-from ml.masking import ITEM_RE, mask  # noqa: E402
+from ml.masking import ITEM_RE, MAX_CHARS, body_after_cover, mask, release_text, task_a_text  # noqa: E402,F401
 from ml.metrics import load_labels, predictions_csv  # noqa: E402
 from ml.phase2_checks import sha256  # noqa: E402
 
 D8 = ROOT / "data" / "8k"
 OUT = ROOT / "data" / "datasets"
 P2 = ROOT / "results" / "phase2"
-MAX_CHARS = 6000  # ~1.5k tokens; the tokenizer cuts to 512 on Kaggle
 # Walk-forward text folds: retrain every 3 years to fit the GPU quota. Model for
 # block start Y trains only on rows with test_year < Y and label_ts < Jan 1 of Y.
 TEXT_BLOCKS = [(2015, [2015, 2016, 2017]), (2018, [2018, 2019, 2020]),
@@ -39,21 +38,6 @@ def read_doc(acc):
         return None
     with gzip.open(p, "rt", encoding="utf-8") as fh:
         return json.load(fh)
-
-
-def body_after_cover(main: str) -> str:
-    """Drop the 8-K cover page (SEC header, commission file no., checkboxes): start at the first Item header."""
-    m = ITEM_RE.search(main or "")
-    return main[m.start():] if m else (main or "")
-
-
-def task_a_text(doc) -> str:
-    return mask((body_after_cover(doc["main"]) + "\n\n" + (doc["ex99"] or ""))[:MAX_CHARS * 2])[:MAX_CHARS]
-
-
-def release_text(doc) -> str:
-    """Earnings press release: EX-99.1 if attached, else the 8-K body."""
-    return ((doc["ex99"] or "").strip() or body_after_cover(doc["main"]))[:MAX_CHARS]
 
 
 def split_a(year: int) -> str:
