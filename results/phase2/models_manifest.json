@@ -27,7 +27,7 @@
   }
  },
  "hf_repo": "k21december/filing-intel-models",
- "hf_uploaded": false,
+ "hf_uploaded": true,
  "models": {
   "eps_dir_int8.onnx": {
    "auc_gpu": 0.631483,
