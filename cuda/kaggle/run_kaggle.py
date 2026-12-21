@@ -60,6 +60,10 @@ def r6(x):
     return None if x is None else round(float(x), 6)
 
 
+def sig6(x):  # errors are ~1e-7, so 6 significant digits rather than 6 decimals (still no git churn)
+    return float(f"{float(x):.6g}")
+
+
 def dump(name, obj):
     with open(f"{OUT}/{name}", "w") as f:
         json.dump(obj, f, indent=1)
@@ -94,7 +98,7 @@ def check(Q, X, k, dtype, case):
     sorted_ok = bool((s[:, 1:] <= s[:, :-1]).all())
     return dict(case, dtype=dtype, kout=int(i.shape[1]), tol=TOL[dtype], rows_exact=exact, rows_tie=tie,
                 rows_bad=bad, sorted_desc=sorted_ok, pass_=bool(ok and sorted_ok),
-                max_abs_err=r6((s.double() - true).abs().max().item()))
+                max_abs_err=sig6((s.double() - true).abs().max().item()))
 
 
 def find_emb():
@@ -136,11 +140,11 @@ try:
         cases.append(check(torch.randn(5, 768, device=dev).to(tdt), Xu, 10, dtype, {"kind": "unaligned", "N": 4096, "D": 768, "k": 10, "M": 5}))
         X = F.normalize(torch.randn(20000, 384, device=dev, generator=g), dim=1).to(tdt)
         dup = torch.tensor([17, 4000, 9999, 15000, 19999], device=dev)
-        X[dup] = X[19999]
+        X[dup] = X[19999].clone()
         s, i = ft.cosine_topk(X[19999:20000].clone(), X, 5)
         cases.append({"kind": "ties", "dtype": dtype, "N": 20000, "D": 384, "k": 5, "M": 1, "kout": 5,
                       "expected": dup.tolist(), "got": i[0].tolist(), "pass_": i[0].tolist() == dup.tolist(),
-                      "max_abs_err": r6((s - s[0, 0]).abs().max().item())})
+                      "max_abs_err": sig6((s - s[0, 0]).abs().max().item())})
     # real embeddings: test 8-Ks vs train corpus
     ed = find_emb()
     emb = np.load(f"{ed}/embeddings_a.npy")

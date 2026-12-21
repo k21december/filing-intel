@@ -6,9 +6,11 @@
 // Pipeline (README "Phase 3" explains the why):
 //   1. l2_normalize_kernel   one warp per row, fp32 math. Queries -> fp32 Qn [M, D].
 //   2. tile_topk_kernel      grid (corpus tile, query group). A block holds QB queries in shared
-//                            memory; each warp takes every WARPS-th row of the tile, reads it with
-//                            16-byte vector loads (8 halves / 4 floats), does QB dot products,
-//                            reduces them with warp shuffles, and lane qb inserts the score into a
+//                            memory; each warp takes R=4 consecutive rows at a time (every WARPS-th
+//                            group), reads them with 4-element vector loads (2 x half2 / float4),
+//                            so every query value read from shared memory feeds R rows, does
+//                            QB x R dot products, reduces them with warp shuffles, and lane qb
+//                            inserts the R scores, in row order, into a
 //                            sorted top-k list in shared memory owned by (warp, query qb).
 //                            At the end the WARPS lists per query are merged into one per tile.
 //   3. merge_topk_kernel     one block per query: k rounds of block-wide argmax over the heads of
@@ -63,43 +65,49 @@ __global__ void l2_normalize_kernel(const Tin* __restrict__ in, Tout* __restrict
 }
 
 // ---- 2. per-(tile, query group) top-k
-// Dot products of one corpus row with QB queries; each lane covers a strided slice of D.
-template <int QB>
-__device__ __forceinline__ void dot_vec(const __half* xr, const float* qs, int D, int lane, float* acc) {
-  const uint4* xv = reinterpret_cast<const uint4*>(xr);
-  for (int c = lane; c < D / 8; c += 32) {
-    uint4 raw = __ldg(xv + c);
-    const __half2* h = reinterpret_cast<const __half2*>(&raw);
-    float2 f0 = __half22float2(h[0]), f1 = __half22float2(h[1]);
-    float2 f2 = __half22float2(h[2]), f3 = __half22float2(h[3]);
-#pragma unroll
-    for (int qb = 0; qb < QB; ++qb) {
-      const float4* qv = reinterpret_cast<const float4*>(qs + qb * D + c * 8);
-      float4 a = qv[0], b = qv[1];
-      acc[qb] += f0.x * a.x + f0.y * a.y + f1.x * a.z + f1.y * a.w
-               + f2.x * b.x + f2.y * b.y + f3.x * b.z + f3.y * b.w;
-    }
-  }
+constexpr int R = 4;  // corpus rows per warp per step: each query value read from smem feeds R rows
+
+__device__ __forceinline__ float4 load4(const __half* p) {  // 4 halves = one 8-byte load (2 x half2)
+  uint2 raw = __ldg(reinterpret_cast<const uint2*>(p));
+  const float2 a = __half22float2(*reinterpret_cast<const __half2*>(&raw.x));
+  const float2 b = __half22float2(*reinterpret_cast<const __half2*>(&raw.y));
+  return make_float4(a.x, a.y, b.x, b.y);
 }
-template <int QB>
-__device__ __forceinline__ void dot_vec(const float* xr, const float* qs, int D, int lane, float* acc) {
-  const float4* xv = reinterpret_cast<const float4*>(xr);
-  for (int c = lane; c < D / 4; c += 32) {
-    float4 x = __ldg(xv + c);
+__device__ __forceinline__ float4 load4(const float* p) { return __ldg(reinterpret_cast<const float4*>(p)); }
+
+// acc[r][qb] += dot(X[row0 + r], query qb) over this lane's slice of D, for r < nr.
+// VEC: the lane reads 4 consecutive elements at e = 4*lane + 128*step. Corpus loads are coalesced
+// (a warp reads 256 B of fp16 / 512 B of fp32 per row per step) and the float4 query reads from
+// shared memory hit consecutive 16-byte words, so they are bank-conflict free.
+// Scalar path (D % 4 != 0 or X misaligned): one element per lane per step.
+template <int QB, bool VEC, typename T>
+__device__ __forceinline__ void dot_rows(const T* X, int row0, int nr, const float* qs, int D, int lane,
+                                         float (&acc)[R][QB]) {
+  if (VEC) {
+    for (int e = lane * 4; e < D; e += 128) {
+      float4 x[R];
 #pragma unroll
-    for (int qb = 0; qb < QB; ++qb) {
-      float4 a = *reinterpret_cast<const float4*>(qs + qb * D + c * 4);
-      acc[qb] += x.x * a.x + x.y * a.y + x.z * a.z + x.w * a.w;
+      for (int r = 0; r < R; ++r)
+        x[r] = (r < nr) ? load4(X + (size_t)(row0 + r) * D + e) : make_float4(0.f, 0.f, 0.f, 0.f);
+#pragma unroll
+      for (int qb = 0; qb < QB; ++qb) {
+        const float4 a = *reinterpret_cast<const float4*>(qs + qb * D + e);
+#pragma unroll
+        for (int r = 0; r < R; ++r) acc[r][qb] += x[r].x * a.x + x[r].y * a.y + x[r].z * a.z + x[r].w * a.w;
+      }
     }
-  }
-}
-// Fallback when D is not a multiple of the vector width or X is not 16-byte aligned.
-template <int QB, typename T>
-__device__ __forceinline__ void dot_scalar(const T* xr, const float* qs, int D, int lane, float* acc) {
-  for (int j = lane; j < D; j += 32) {
-    float x = to_f(xr[j]);
+  } else {
+    for (int j = lane; j < D; j += 32) {
+      float x[R];
 #pragma unroll
-    for (int qb = 0; qb < QB; ++qb) acc[qb] += x * qs[qb * D + j];
+      for (int r = 0; r < R; ++r) x[r] = (r < nr) ? to_f(X[(size_t)(row0 + r) * D + j]) : 0.f;
+#pragma unroll
+      for (int qb = 0; qb < QB; ++qb) {
+        const float a = qs[qb * D + j];
+#pragma unroll
+        for (int r = 0; r < R; ++r) acc[r][qb] += x[r] * a;
+      }
+    }
   }
 }
 
@@ -128,25 +136,37 @@ tile_topk_kernel(const float* __restrict__ Qn, const T* __restrict__ X, int M, i
   int* my_i = li + own;
   float thr = -INFINITY;                              // lane qb: current k-th best score
 
-  for (int row = r0 + warp; row < r1; row += WARPS) {
-    float acc[QB];
+  // Warp w takes groups of R consecutive rows, group g = rows r0 + (g*WARPS + w)*R ... +R-1, so rows
+  // reach a warp in ascending order (the tie rule relies on this).
+  for (int row0 = r0 + warp * R; row0 < r1; row0 += WARPS * R) {
+    const int nr = min(R, r1 - row0);
+    float acc[R][QB];
 #pragma unroll
-    for (int qb = 0; qb < QB; ++qb) acc[qb] = 0.f;
-    const T* xr = X + (size_t)row * D;
-    if (VEC) dot_vec<QB>(xr, qs, D, lane, acc);
-    else dot_scalar<QB>(xr, qs, D, lane, acc);
-    float mine = 0.f;
+    for (int r = 0; r < R; ++r)
 #pragma unroll
-    for (int qb = 0; qb < QB; ++qb) {
-      const float s = warp_sum(acc[qb]);
-      if (lane == qb) mine = s;
+      for (int qb = 0; qb < QB; ++qb) acc[r][qb] = 0.f;
+    dot_rows<QB, VEC>(X, row0, nr, qs, D, lane, acc);
+    float mine[R];
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+      mine[r] = -INFINITY;
+#pragma unroll
+      for (int qb = 0; qb < QB; ++qb) {
+        const float s = warp_sum(acc[r][qb]);
+        if (lane == qb) mine[r] = s;
+      }
     }
-    // Strict '>' keeps the earlier (smaller) index on ties; NaN never enters.
-    if (lane < QB && mine > thr) {
-      int p = k - 1;
-      while (p > 0 && my_s[p - 1] < mine) { my_s[p] = my_s[p - 1]; my_i[p] = my_i[p - 1]; --p; }
-      my_s[p] = mine; my_i[p] = row;
-      thr = (my_i[k - 1] < 0) ? -INFINITY : my_s[k - 1];
+    if (lane < QB) {
+#pragma unroll
+      for (int r = 0; r < R; ++r) {
+        // Strict '>' keeps the earlier (smaller) index on ties; NaN never enters.
+        if (r < nr && mine[r] > thr) {
+          int p = k - 1;
+          while (p > 0 && my_s[p - 1] < mine[r]) { my_s[p] = my_s[p - 1]; my_i[p] = my_i[p - 1]; --p; }
+          my_s[p] = mine[r]; my_i[p] = row0 + r;
+          thr = (my_i[k - 1] < 0) ? -INFINITY : my_s[k - 1];
+        }
+      }
     }
   }
   __syncthreads();
@@ -266,9 +286,9 @@ extern "C" int fi_topk(const float* Qn, const void* X, int x_half, int M, int N,
                        cudaStream_t st) {
   const dim3 grid(tiles, (M + qb - 1) / qb);
   const size_t smem = tile_smem(qb, D, k);
-  const bool aligned = ((uintptr_t)X % 16) == 0;
-  if (x_half) launch_tile_qb<__half>(qb, aligned && D % 8 == 0, grid, smem, st, Qn, (const __half*)X, M, N, D, k, rows, cand_s, cand_i);
-  else launch_tile_qb<float>(qb, aligned && D % 4 == 0, grid, smem, st, Qn, (const float*)X, M, N, D, k, rows, cand_s, cand_i);
+  const uintptr_t addr = (uintptr_t)X;  // VEC needs D % 4 == 0 and 4-element loads aligned
+  if (x_half) launch_tile_qb<__half>(qb, addr % 8 == 0 && D % 4 == 0, grid, smem, st, Qn, (const __half*)X, M, N, D, k, rows, cand_s, cand_i);
+  else launch_tile_qb<float>(qb, addr % 16 == 0 && D % 4 == 0, grid, smem, st, Qn, (const float*)X, M, N, D, k, rows, cand_s, cand_i);
   const int kout = k < N ? k : N;
   merge_topk_kernel<<<M, THREADS, 0, st>>>(cand_s, cand_i, tiles, k, kout, out_s, out_i);
   return (int)cudaGetLastError();
