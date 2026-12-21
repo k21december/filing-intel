@@ -44,3 +44,17 @@ def test_parse_reports_cold_and_warm():
     assert s["invocations"] == 2 and s["cold_starts"] == 1
     assert s["cold_init_ms_median"] == 969.21 and s["warm_duration_ms_median"] == 400.0
     assert s["gb_seconds"] == pytest.approx((1.685 + 0.4) * 1.5)
+
+
+def test_load_snowflake_maps_lambda_rows(monkeypatch):
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from ml import load_snowflake, score_raw
+    monkeypatch.setattr(score_raw, "cik_tickers", lambda: {"0000000001": "ABC"})
+    row = {**obj("0000000001-26-000001", "2026-12-22T13:30:00.000000Z", "2026-12-22T13:30:45.500000Z"),
+           "cik": "1", "items": "2.02,9.01", "event_probs": None, "model_a_sha256": "f" * 64, "model_b_sha256": None}
+    d = load_snowflake.lambda_frame([row])
+    d.columns = [c.upper() for c in d.columns]
+    r = d.reindex(columns=load_snowflake.COLS).iloc[0]
+    assert r.ACCEPTED_TS == "2026-12-22T13:30:00Z" and r.CIK == "0000000001" and r.TICKER == "ABC"
+    assert r.SOURCE == "lambda" and r.TEST_YEAR == "2026" and r.MODEL_VERSION == "int8:a=ffffffffffff,b=-"

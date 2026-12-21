@@ -7,7 +7,7 @@ Sources (column SOURCE):
             quarters when a release was skipped; RAW keeps both rows and staging keeps the earliest
             period_end (the "next reported quarter" the model was asked about).
   stream    ml/score_raw.py output (results/phase4/stream_scored.csv.gz).
-  lambda    rows already in s3://filing-intel-38d1bbd7/scored/*.jsonl.gz (Phase 5; none yet is fine).
+  lambda    Phase 5 Lambda rows in s3://filing-intel-38d1bbd7/scored/**/*.json.gz (lambda_frame maps them).
 
 Event type: model (a) prediction when there is one; otherwise (task b release not in the (a)
 sample) the type the filing header's items give, with EVENT_TYPE_SOURCE='items'.
@@ -87,7 +87,22 @@ def lambda_rows() -> pd.DataFrame:
         for o in page.get("Contents", []):
             body = gzip.decompress(s3.get_object(Bucket=BUCKET, Key=o["Key"])["Body"].read())
             rows += [json.loads(line) for line in body.decode().splitlines() if line.strip()]
-    return pd.DataFrame(rows).assign(source="lambda") if rows else pd.DataFrame()
+    return lambda_frame(rows)
+
+
+def lambda_frame(rows: list[dict]) -> pd.DataFrame:
+    """Phase 5 scored/ rows -> the stream schema (same model_version format as ml/score_raw.py)."""
+    if not rows:
+        return pd.DataFrame()
+    from ml.score_raw import cik_tickers
+    d = pd.DataFrame(rows)
+    d["cik"] = d.cik.astype(str).str.zfill(10)
+    # EDGAR acceptance is whole seconds; match the stream rows' ...Z format
+    d["accepted_ts"] = pd.to_datetime(d.edgar_accepted_ts, utc=True).dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    d["ticker"] = d.cik.map(cik_tickers())
+    d["model_version"] = ("int8:a=" + d.model_a_sha256.fillna("-").str[:12]
+                          + ",b=" + d.model_b_sha256.fillna("-").str[:12])
+    return d.assign(event_type_source="model", source="lambda", test_year=d.accepted_ts.str[:4])
 
 
 def build(with_lambda=True) -> pd.DataFrame:
