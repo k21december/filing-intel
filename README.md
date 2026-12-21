@@ -364,4 +364,4 @@ local box: scripts/latency_window.sh (setsid) enables the rule at window start, 
 ### Deviations from the brief (and why)
 
 - **The image is 415 MB in ECR (compressed), over the 400 MB target.** The two int8 models are 139 MB each because Phase 2 kept the embeddings and LayerNorm in fp32 for accuracy (see the Phase 2 int8 notes). The Lambda base image is about 190 MB compressed, and our layers are pip packages (110 MB uncompressed, with onnxruntime's offline tooling and test suites stripped) plus the models. Getting under 400 MB would mean re-quantizing the embeddings and redoing the Phase 2 accuracy checks. That isn't worth it for 15 MB: it doesn't change cost, and the cold start is ~1 s of init.
-- **Two Lambda base layers aside, no extra AWS services:** state lives in one S3 object (no DynamoDB) and there's no reserved concurrency (see Phase 1).
+- **No extra AWS services:** state lives in one S3 object (no DynamoDB) and there's no reserved concurrency (see Phase 1).

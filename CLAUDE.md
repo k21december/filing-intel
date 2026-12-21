@@ -14,3 +14,14 @@ Every phase needs a check command.
 
 
 Krishaan must be able to explain every design choice in an interview.
+
+STANDING BUILD RULES FROM KRISH (Dec 22, 2026):
+1. PREFLIGHT: before starting a phase, check every token, permission and quota it needs (HF write access, Snowflake grants, AWS budget access, API keys). If anything's missing, ping Krish before starting, with exactly what to do.
+2. CLASSIFY every failed check before fixing:
+ - Code bug: fix it (up to 2 attempts).
+ - Needs Krish (credentials, permissions, payment, account setup): ping him right away. Don't use a fix attempt.
+ - Broken check (the check itself is wrong): ping him with the reason. Don't change it yourself.
+3. NEVER edit a phase's check or test files to make it pass without Krish's approval. If a check needs changing, tell him why and wait.
+4. If a fix attempt changes no files, stop and ping Krish. That means you're stuck.
+5. Every failure ping must include: the exact failing check line, its type (code bug, needs me, broken check), what you tried, and the one thing you need from Krish.
+6. Exclude BUILDLOG.md and other log files from clean-tree checks in every project.
