@@ -10,6 +10,7 @@ Architecture and the per-phase plan are in [PLAN.md](PLAN.md). This README cover
 | 1: local Redpanda stream → S3, Terraform, tested `make destroy` | Done. A 5-minute live run wrote 139/139 filings to S3 (`results/phase1/stream_run.json`); destroy-and-recreate log in `results/phase1/destroy_test.log`. |
 | 2: 8-K text dataset, DistilBERT on Kaggle GPU vs XGBoost | Done. Models trained on Kaggle GPU (1.18 h), every metric recomputed locally, int8 ONNX models in the private HF repo `k21december/filing-intel-models` with matching SHA-256; `bash scripts/check_phase2.sh` passes. |
 | 3: CUDA cosine top-k kernel, correctness vs torch, Kaggle T4 benchmark | Done. 158/158 correctness cases pass on a Tesla T4; kernel beats torch for one query (1.37-3.1x at k<=10) and loses for batches; neighbour precision@10 0.928 vs 0.334 chance. `bash scripts/check_phase3.sh` passes. |
+| 4: Snowflake RAW load, dbt staging → marts with tests | Done. 21,125 rows (21,026 filings) in `RAW.SCORED_FILINGS`; `dbt build` 26/26 nodes pass, 22 of them tests (`results/dbt/run_results.json`); marts exported to `results/dbt/` and an independent pandas recompute of `daily_signals` matches exactly (20,979 rows); FI_MON at 0.06 of 8 credits. `bash scripts/check_phase4.sh` passes. |
 
 ## Phase 1: local stream to S3
 
@@ -269,3 +270,57 @@ python scripts/plot_bench.py               # bench.png + README table from bench
 bash scripts/check_phase3.sh --offline
 ```
 
+
+## Phase 4: Snowflake load and dbt marts
+
+### Pipeline
+
+```
+results/phase2 predictions ─┐
+S3 raw/ (stream, 200 objs) ─┼─ ml/score_raw.py ─┐
+S3 scored/ (Phase 5 Lambda) ┘                   ├─ ml/load_snowflake.py ─► RAW.SCORED_FILINGS
+                                                 │   (one write_pandas, overwrite)
+dbt (ANALYTICS): stg_scored_filings (view) ─► filing_events, signal_thresholds, daily_signals (tables)
+                 └─ scripts/export_dbt.py ─► results/dbt/*.csv, run_results.json, results/phase4/credits.json
+```
+
+`bash scripts/phase4_build.sh` runs all of it: cost guard, credit check, load, credit check, `dbt build`, export, then FI_WH idle check.
+
+### Scoring live filings (`ml/scoring.py`, `ml/score_raw.py`)
+
+- `score(text, form, items)` runs the Phase 2 int8 ONNX models with onnxruntime + tokenizers (no torch). The item headers get masked exactly as in Phase 2, through the same `ml.masking` functions. Rules, unit-tested in `tests/test_scoring.py`: an 8-K/8-K/A gets `event_type` from model (a). It gets `eps_up_prob` from model (b) only if its items include 2.02, and the value means P(next reported quarter has YoY diluted EPS up). A 10-Q/10-Q/A gets `event_type='10-Q'` and a NULL `eps_up_prob`, because neither model was trained on 10-Qs.
+- `score_raw.py` reads every object left under `s3://filing-intel-38d1bbd7/raw/`. There were **200** (155 8-K, 5 8-K/A, 40 10-Q), and 10 of them had Item 2.02. The stream stored only document text, so item codes come from each filing's EDGAR `.hdr.sgml` header, fetched through the shared 8 req/s limiter. Tickers come from SEC `company_tickers.json`, which costs one request. The output is committed as `results/phase4/stream_scored.csv.gz` because the raw objects expire after 30 days.
+- Models load from `FI_MODEL_DIR` (default `data/models`, the local int8 export). Each file is checked against the SHA-256 in `results/phase2/models_manifest.json`, the same hashes the HF copies have. Without `FI_MODEL_DIR`, `scoring.py` downloads from the private HF repo.
+
+### What goes into RAW (`ml/load_snowflake.py`, counts in `results/phase4/load.json`)
+
+- **backtest (20,925 rows):** task (a) val/test predictions outer-joined on accession with task (b) predictions. Task (a) train rows are left out because their predictions are in-sample and would look better than the model really is. For (b), the accession is the source press release, not the cutoff filing. A release can feed two quarters when the company skipped one, so RAW holds 99 repeat accessions. Staging keeps the earliest `period_end`, which is the "next quarter" the model was actually asked about.
+- **stream (200 rows):** from `stream_scored.csv.gz`. **lambda:** any `scored/*.jsonl.gz` in S3. There are none yet; Phase 5 writes them.
+- `event_type` is model (a)'s prediction when one exists. Most (b) releases are outside the (a) sample, so for those it is the type the filing header's items give, and `EVENT_TYPE_SOURCE` says which. `EVENT_PROBS` is NULL for backtest rows because Phase 2 saved only the argmax.
+- RAW keeps timestamps as ISO-8601 UTC strings, as delivered; staging does the typing. Overwrite makes reruns idempotent. The script checks `COUNT(*)` and `COUNT(DISTINCT accession)` in Snowflake against the frame it just wrote.
+
+### dbt (`dbt/`, dbt-core 1.12.8 + dbt-snowflake 1.12.6)
+
+- `profiles.yml` lives in the repo and uses only `env_var()` and `private_key_path`. The gate rejects any literal account or user.
+- `stg_scored_filings` (view): casts types, parses UTC timestamps, normalizes form (`8-K_A` → `8-K/A`), derives the ET accepted date, and dedupes on accession.
+- `filing_events` (table): one row per filing. `eps_up_decile` runs 1..10 within `test_year`, with ties broken by accession so reruns are stable. Label hit rate climbs from 0.436 in decile 1 to 0.764 in decile 10 (`filing_events.csv`, mean `eps_up_label` by decile).
+- `signal_thresholds` (table): for each calendar year Y, the 20th/80th percentiles of `eps_up_prob` over filings accepted (ET) in year **Y-1 only**. Using the calendar year of acceptance, rather than `test_year`, guarantees no row's threshold saw anything from its own year. The first year (2014) has no thresholds, and its signal is 0.
+- `daily_signals` (table): one row per ET accepted date × ticker. It has `n_filings`, max and mean `eps_up_prob` over non-NULL rows (NULL on days without a 2.02 release), and the dominant event type (most filings; ties go to the smallest code). `signal` is +1 if the mean ≥ prior-year p80, −1 if ≤ p20, otherwise 0. Result: 4,219 days at +1, 4,389 at −1, 12,371 at 0.
+- 22 tests: unique/not_null on keys, `accepted_values` for form, event_type, decile and signal, `relationships` from daily_signals.ticker to filing_events, and 4 singular tests. Those check that thresholds use prior-year data only, that RAW distinct accessions = staging rows = mart rows, that (date, ticker) is unique, and that `eps_up_prob` appears only on 8-Ks with Item 2.02.
+- `scripts/recompute_daily_signals.py` rebuilds `daily_signals` in pandas from `filing_events.csv` alone. It re-derives the ET dates and computes the percentiles with linear interpolation, which matches `PERCENTILE_CONT`. Its CSV text must equal the export byte for byte.
+
+### Deviations from the brief (and why)
+
+- **FI_WH is an ADAPTIVE warehouse**, not the XSMALL standard warehouse the brief describes. Snowflake rejects `ALTER WAREHOUSE FI_WH SUSPEND` on it ("Command not supported on an Adaptive Warehouse") because adaptive warehouses have no suspended state and bill per query. `scripts/sf_credits.py --suspend` still tries SUSPEND. For an adaptive warehouse it then checks `SHOW WAREHOUSES` for 0 running and 0 queued queries and reports `ADAPTIVE_IDLE`. The gate accepts SUSPENDED or ADAPTIVE_IDLE. FI_MON is still attached to it.
+- **Credits:** FI_MON read 0.02 before Phase 4 and 0.06 after both builds (`results/phase4/credits.json`). Snowflake updates the monitor with a lag, so this number can creep up a little later.
+- dbt is installed into the same `.venv`. Its pins resolve alongside snowflake-connector 5.4.0, so a second venv wasn't needed.
+
+### Gate: `scripts/check_phase4.sh`
+
+Runs `check_phase3.sh --offline` first, then: pytest, with the 10-Q and non-2.02 8-K scoring rules required to pass; `run_results.json` with 0 failures/errors and ≥ 10 tests; `filing_events.csv` rows = `load.json` rows after dedupe, unique accessions, and NULL `eps_up_prob` on every 10-Q; the pandas recompute equal to `daily_signals.csv`; `profiles.yml` free of literals; credits ≤ 8; and a secret scan. Online mode (the default) also runs the credit check, then `dbt test`, then confirms FI_WH is suspended or idle. `--offline` skips Snowflake. `--self-test` plants a 10-Q with an `eps_up_prob`, a duplicate accession, a `daily_signals` mean off by 1e-6, a `run_results.json` with one failed test and a hardcoded account in `profiles.yml`, and passes only if all five are caught.
+
+```
+bash scripts/phase4_build.sh            # load + dbt build + export (SKIP_LOAD=1 to reuse RAW)
+python scripts/recompute_daily_signals.py
+bash scripts/check_phase4.sh            # --offline / --self-test
+```
