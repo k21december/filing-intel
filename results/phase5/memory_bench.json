@@ -1,0 +1,29 @@
+{
+ "image": "filing-intel-scorer:scorer-e6174bf-96d3c532",
+ "image_id": "sha256:e7b912a58fdea617150808b0e257a1fd2d1dffbd122ae6f7a265fefbf3348355",
+ "fixture": "0000779544-26-000042.txt.gz",
+ "note": "local docker --cpus = memory/1769 approximates Lambda's CPU share; RIE, not real Lambda",
+ "results": [
+  {
+   "memory_mb": 1024,
+   "cpus": 0.579,
+   "cold_ms": 3750.9,
+   "warm_median_ms": 631.9,
+   "peak_mem_mb": 477.6
+  },
+  {
+   "memory_mb": 1536,
+   "cpus": 0.868,
+   "cold_ms": 3045.7,
+   "warm_median_ms": 404.4,
+   "peak_mem_mb": 479.5
+  },
+  {
+   "memory_mb": 2048,
+   "cpus": 1.158,
+   "cold_ms": 3059.6,
+   "warm_median_ms": 310.4,
+   "peak_mem_mb": 486.7
+  }
+ ]
+}

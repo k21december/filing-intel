@@ -124,7 +124,12 @@ def _model(task: str):
     got = _sha256(path)
     if got != want:
         raise RuntimeError(f"{name} sha256 {got[:12]} != manifest {want[:12]}")
-    return ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]), got
+    # One intra-op thread: with ORT's default pool (all cores) the int8 graph gave different
+    # outputs run to run on the same input (8-core box, ORT 1.23.2); 1/2/4 fixed threads agree
+    # exactly. Lambda has ~1 vCPU at these memory sizes anyway.
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = so.inter_op_num_threads = 1
+    return ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"]), got
 
 
 @lru_cache(maxsize=None)

@@ -209,8 +209,15 @@ def _decode(b: bytes) -> str:
 
 def fetch_filing_text(event: dict) -> tuple[str, datetime]:
     """Return (plain text of primary doc + EX-99 exhibits, accepted_ts UTC)."""
+    text, accepted, _ = fetch_filing(event)
+    return text, accepted
+
+
+def fetch_filing(event: dict) -> tuple[str, datetime, str]:
+    """(text, accepted_ts UTC, raw .hdr.sgml header); the header carries the 8-K <ITEMS>."""
     index_url = event["filing_index_url"]
-    accepted = parse_acceptance(_decode(get(index_url.replace("-index.htm", ".hdr.sgml"))))
+    header = _decode(get(index_url.replace("-index.htm", ".hdr.sgml")))
+    accepted = parse_acceptance(header)
     docs = pick_text_documents(parse_index_documents(_decode(get(index_url))))
     if not docs:
         raise ValueError(f"no text documents in {index_url}")
@@ -222,4 +229,4 @@ def fetch_filing_text(event: dict) -> tuple[str, datetime]:
         raw = _decode(body)
         text = raw if d["url"].lower().endswith(".txt") else html_to_text(raw)
         parts.append(f"<<<{d['type']} {d['url'].rsplit('/', 1)[-1]}>>>\n{text}")
-    return "\n\n".join(parts), accepted
+    return "\n\n".join(parts), accepted, header

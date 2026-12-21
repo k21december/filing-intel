@@ -19,16 +19,22 @@ if aws iam get-role --role-name filing-intel-lambda >/dev/null 2>&1 &&
    ! tf app state list 2>/dev/null | grep -qx aws_iam_role.lambda; then
   tf app import -input=false -no-color aws_iam_role.lambda filing-intel-lambda
 fi
-# First apply without the Lambda only when the image is missing; otherwise this
+# The Lambda runs the tag in phase5.auto.tfvars.json (placeholder until Phase 5 deploys).
+# First apply without the Lambda only when that image is missing; otherwise this
 # apply would destroy an existing Lambda on every rerun.
-if ! aws ecr describe-images --repository-name filing-intel --image-ids imageTag=placeholder >/dev/null 2>&1; then
+TAG=$(python3 -c "import json; print(json.load(open('$ROOT/infra/app/phase5.auto.tfvars.json'))['image_tag'])")
+if ! aws ecr describe-images --repository-name filing-intel --image-ids imageTag="$TAG" >/dev/null 2>&1; then
   tf app apply -input=false -auto-approve -no-color -var create_lambda=false
 fi
 REPO=$(tf app output -raw ecr_url)
 aws ecr get-login-password | $DOCKER login --username AWS --password-stdin "${REPO%%/*}" >/dev/null
-if ! aws ecr describe-images --repository-name filing-intel --image-ids imageTag=placeholder >/dev/null 2>&1; then
+if [[ "$TAG" != placeholder ]] && ! aws ecr describe-images --repository-name filing-intel --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+  echo "image $TAG missing from ECR (fresh account?): run scripts/lambda_deploy.sh after this"
+  TAG=placeholder
+fi
+if [[ "$TAG" == placeholder ]] && ! aws ecr describe-images --repository-name filing-intel --image-ids imageTag=placeholder >/dev/null 2>&1; then
   $DOCKER build -q --provenance=false -t "$REPO:placeholder" "$ROOT/infra/placeholder"
   $DOCKER push -q "$REPO:placeholder"
 fi
-tf app apply -input=false -auto-approve -no-color
+tf app apply -input=false -auto-approve -no-color -var image_tag="$TAG"
 echo "MAKE UP DONE"

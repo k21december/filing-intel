@@ -1,0 +1,12 @@
+# Lambda image runtime deps, installed with --no-deps so only what inference imports goes in.
+# Left out on purpose: sympy/mpmath/coloredlogs/flatbuffers/protobuf (onnxruntime's offline
+# tooling) and huggingface_hub/hf-xet (tokenizers' Hub download helper; models are baked in).
+# boto3/botocore/urllib3 come with the Lambda base image.
+numpy==2.3.5
+onnxruntime==1.23.2
+packaging==26.4
+tokenizers==0.22.1
+requests==2.34.2
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22

@@ -13,6 +13,11 @@ provider "aws" {
 
 variable "bucket" { default = "filing-intel-38d1bbd7" }
 variable "image_tag" { default = "placeholder" }
+# Phase 5 values live in phase5.auto.tfvars.json (written by scripts/lambda_deploy.sh and
+# scripts/latency_window.sh, committed). Empty deadline = Lambda is a no-op.
+variable "memory_mb" { default = 1536 } # sized from results/phase5/memory_bench.json
+variable "deadline_utc" { default = "" }
+variable "window_start_utc" { default = "" }
 variable "create_lambda" {
   description = "false on the first apply: the Lambda needs an image in ECR that only exists after the repo does"
   default     = true
@@ -28,7 +33,7 @@ locals {
 
 resource "aws_ecr_repository" "this" {
   name                 = "filing-intel"
-  image_tag_mutability = "MUTABLE"
+  image_tag_mutability = "IMMUTABLE"
   force_delete         = true
   image_scanning_configuration { scan_on_push = true }
 }
@@ -37,10 +42,10 @@ resource "aws_ecr_lifecycle_policy" "this" {
   repository = aws_ecr_repository.this.name
   policy = jsonencode({ rules = [
     { rulePriority = 1, description = "untagged images expire after 1 day",
-      selection = { tagStatus = "untagged", countType = "sinceImagePushed", countUnit = "days", countNumber = 1 },
+      selection    = { tagStatus = "untagged", countType = "sinceImagePushed", countUnit = "days", countNumber = 1 },
     action = { type = "expire" } },
     { rulePriority = 2, description = "keep only the newest image",
-      selection = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 1 },
+      selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 1 },
     action = { type = "expire" } },
   ] })
 }
@@ -59,6 +64,11 @@ resource "aws_iam_role_policy" "lambda" {
     { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"],
     Resource = "arn:aws:logs:us-east-1:${data.aws_caller_identity.me.account_id}:log-group:/aws/lambda/filing-intel*" },
     { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject"], Resource = "${local.bucket_arn}/*" },
+    # lets a missing state/seen.json come back as NoSuchKey instead of AccessDenied
+    { Effect = "Allow", Action = ["s3:ListBucket"], Resource = local.bucket_arn,
+    Condition = { StringLike = { "s3:prefix" = ["state/*"] } } },
+    # past DEADLINE_UTC the Lambda switches its own schedule off (guard #2 next to the watchdog)
+    { Effect = "Allow", Action = ["events:DisableRule"], Resource = aws_cloudwatch_event_rule.schedule.arn },
   ] })
 }
 
@@ -92,11 +102,17 @@ resource "aws_lambda_function" "scorer" {
   package_type  = "Image"
   image_uri     = "${aws_ecr_repository.this.repository_url}:${var.image_tag}"
   architectures = ["x86_64"]
-  memory_size   = 512
+  memory_size   = var.memory_mb
   timeout       = 60
   # No reserved concurrency: this account's limit is 10 and AWS keeps 10 unreserved,
   # so reserving 1 is rejected. Overlap stays small anyway: rate(1 minute) + 60 s timeout.
-  environment { variables = { FI_BUCKET = var.bucket } }
+  environment {
+    variables = {
+      FI_BUCKET        = var.bucket
+      DEADLINE_UTC     = var.deadline_utc
+      WINDOW_START_UTC = var.window_start_utc
+    }
+  }
   logging_config {
     log_format = "Text"
     log_group  = terraform_data.log_group.output
