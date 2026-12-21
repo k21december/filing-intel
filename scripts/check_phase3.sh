@@ -97,7 +97,7 @@ secret_scan
 if [[ "$MODE" == online ]]; then
   if [[ -z "${KAGGLE_USERNAME:-}" || -z "${KAGGLE_KEY:-}" ]]; then fail "online mode needs KAGGLE_USERNAME/KAGGLE_KEY (use --offline)"
   else
-    s=$("$REPO/.venv/bin/kaggle" kernels status "$KAGGLE_USERNAME/filing-intel-cuda-topk" 2>&1 | tail -1)
+    s=$(timeout 90 "$REPO/.venv/bin/kaggle" kernels status "$KAGGLE_USERNAME/filing-intel-cuda-topk" 2>&1 | tail -1)
     if grep -qi complete <<<"$s"; then ok "kaggle kernel filing-intel-cuda-topk complete"; else fail "kaggle kernel status: $s"; fi
   fi
 fi

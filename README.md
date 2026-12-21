@@ -9,6 +9,7 @@ Architecture and the per-phase plan are in [PLAN.md](PLAN.md). This README cover
 | --- | --- |
 | 1: local Redpanda stream → S3, Terraform, tested `make destroy` | Done. A 5-minute live run wrote 139/139 filings to S3 (`results/phase1/stream_run.json`); destroy-and-recreate log in `results/phase1/destroy_test.log`. |
 | 2: 8-K text dataset, DistilBERT on Kaggle GPU vs XGBoost | Done. Models trained on Kaggle GPU (1.18 h), every metric recomputed locally, int8 ONNX models in the private HF repo `k21december/filing-intel-models` with matching SHA-256; `bash scripts/check_phase2.sh` passes. |
+| 3: CUDA cosine top-k kernel, correctness vs torch, Kaggle T4 benchmark | Done. 158/158 correctness cases pass on a Tesla T4; kernel beats torch for one query (1.37-3.1x at k<=10) and loses for batches; neighbour precision@10 0.928 vs 0.334 chance. `bash scripts/check_phase3.sh` passes. |
 
 ## Phase 1: local stream to S3
 
@@ -141,3 +142,130 @@ python -m ml.onnx_check         # int8 vs GPU agreement, 1,000 rows/task
 python -m ml.upload_hf          # needs a write-scoped HF_TOKEN
 bash scripts/check_phase2.sh --offline   # or no flag for the online check
 ```
+
+## Phase 3: CUDA cosine top-k kernel
+
+The question it answers: *which past 8-Ks read most like this one?* Given L2-normalised filing embeddings `X [N, D]` (fp16 or fp32) and queries `Q [M, D]`, `filing_topk.cosine_topk(Q, X, k)` returns the top-k scores and corpus indices per query (k <= 64). It is an offline retrieval tool. It is **not** on the Lambda path: Lambda has no GPU, and the Phase 5 latency number does not include retrieval.
+
+### Kernel design (`cuda/topk_cosine.cu`)
+
+Three kernels, launched by `cuda/binding.cpp` (a `torch.utils.cpp_extension` wrapper):
+
+1. **`l2_normalize_kernel`**: one warp per row, fp32 math, same `max(norm, 1e-12)` eps as `torch.nn.functional.normalize`. Queries are normalised on every call; the corpus is expected to be normalised once up front.
+2. **`tile_topk_kernel`**: grid = (corpus tile, query group). A block keeps a small group of queries (QB = 8/4/2/1, picked to fit 48 KB of shared memory) in shared memory. Each of the 4 warps takes 4 consecutive corpus rows at a time and reads them with 4-wide vector loads (`2 x half2` for fp16, `float4` for fp32), so each query value read from shared memory is reused for 4 rows. The QB x 4 partial dot products are reduced with `__shfl_xor_sync`. Lane `qb` then inserts the 4 scores into a sorted top-k list in shared memory owned by (warp, query). At the end of the tile the 4 warp lists for each query are merged into one list per tile.
+3. **`merge_topk_kernel`**: one block per query, k rounds of block-wide argmax over the heads of the per-tile lists (each already sorted), giving the final top-k.
+
+The point of fusing: the N x M score matrix never goes to global memory. Only `tiles x k` candidates per query do.
+
+Edge cases: N not a multiple of the tile size (the last tile is ragged and bounds-checked); `k > N` (clamped, returns `min(k, N)` columns, where `torch.topk` would raise); D not a multiple of 4 or a misaligned X (falls back to scalar loads); bad shapes/dtypes/devices raise `ValueError` in `cuda/filing_topk.py` before anything launches. **Tie order:** equal scores are ordered by smaller corpus index first, everywhere (warp insertion is strict and rows arrive in ascending order; both merges compare `(score desc, index asc)`). The numpy CPU reference in the same file uses the same order.
+
+### Local compile (no GPU here)
+
+`scripts/compile_cuda.sh` compiles the `.cu` to PTX and cubin for `sm_75` (T4) and `sm_80` (A100) with `-Xptxas -v`. **Deviation from the plan:** the plan said to pip-install `nvidia-cuda-nvcc-cu12`. That wheel ships `ptxas` but not the `nvcc` driver, so it cannot compile a `.cu`. And CUDA 12.x headers fail against this box's glibc 2.41 (Debian 13). `scripts/install_nvcc.sh` therefore downloads pinned CUDA 13.2 `.deb`s from NVIDIA's debian13 repo, checks each SHA-256 against the repo's `Packages` index, and unpacks them into `~/tools/cuda-13.2` with `dpkg -x` (no root, no apt sources changed). CUDA 13 still targets sm_75 and sm_80.
+
+### Kaggle run (`cuda/kaggle/`)
+
+`cuda/kaggle/push.sh kernel` renders `run_kaggle.py` with the exact bytes of the kernel sources embedded, so the SHA-256 the run reports is the hash of what it compiled, and pushes a private GPU kernel. That kernel mounts the Phase 2 embeddings, builds the extension with `load_inline` and writes three JSONs. `push.sh wait` polls with a time limit and `push.sh output` downloads them into `results/phase3/`. Every JSON carries `cu_sha256`, the GPU name and the torch/CUDA versions. The gate rejects results whose hash does not match the current `.cu`.
+
+**Correctness** (`results/phase3/correctness.json`): every combination of N in {1e3, 1e4, 1e5, 1e6}, D in {384, 768}, k in {1, 10, 64}, M in {1, 64, 1024}, in fp16 and fp32, plus the real embeddings (8,582 train rows x 2,191 test queries) and planted-tie cases: 158 cases, all pass on a Tesla T4. The reference is torch `normalize(Q) @ X.T` then `torch.topk`. A row passes if the index sets match exactly, or if they differ only among scores within 1e-3 (fp16) / 1e-5 (fp32) of the k-th score. Max abs score error is recorded per case; the worst over all 158 is 2.7e-7.
+
+**Benchmark** (`results/phase3/bench.json`, rendered by `python scripts/plot_bench.py` into `results/phase3/bench.png` and the table below): fp16 corpus, CUDA events, 10 warm-up + 50 timed runs, median and p95 ms. All three methods include query normalisation. Baselines are torch (fp16 cuBLAS GEMM + `torch.topk`) and faiss-gpu 1.14.1 `GpuIndexFlatIP` with fp16 storage (it installed on Kaggle).
+
+Where each one wins, honestly:
+- **One query (M=1), k<=10: the kernel wins**, 1.37x to 3.1x faster than torch at every N, e.g. 6.4 ms vs 13.4 ms over 1M x 768. With one query the job is memory-bound. The kernel streams X once and keeps the top-k on chip; torch writes an N-length score vector and then runs a separate top-k pass over it.
+- **Batches (M=64, M=1024): torch wins, by 4-9x at N >= 100k.** cuBLAS turns a batch into a tensor-core GEMM. My kernel does dot products on CUDA cores with shuffle reductions, so at large M it is compute-bound and far behind. A tiled tensor-core (WMMA) GEMM with a fused top-k epilogue would be the next step; I did not build it.
+- **k=64 is the kernel's weak spot.** Insertion into a sorted list costs O(k) per accepted candidate, and with 64 slots most candidates get accepted early in each tile. torch's top-k does not care much about k.
+- faiss sits between the two for batches and is close to torch for M=1.
+
+<!-- phase3-bench-table:start -->
+| N | D | M | k | ours median ms | ours p95 ms | torch median ms | torch p95 ms | faiss median ms | faiss p95 ms | torch / ours |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1,000 | 384 | 1 | 1 | 0.097 | 0.110 | 0.231 | 0.261 | 0.312 | 0.386 | 2.38x |
+| 1,000 | 384 | 1 | 10 | 0.174 | 0.233 | 0.261 | 0.303 | 0.320 | 0.365 | 1.50x |
+| 1,000 | 384 | 1 | 64 | 0.826 | 0.849 | 0.282 | 0.333 | 0.340 | 0.393 | 0.34x |
+| 1,000 | 384 | 64 | 1 | 0.160 | 0.179 | 0.281 | 0.356 | 0.334 | 0.371 | 1.76x |
+| 1,000 | 384 | 64 | 10 | 0.277 | 0.293 | 0.316 | 0.355 | 0.373 | 0.425 | 1.14x |
+| 1,000 | 384 | 64 | 64 | 1.718 | 1.751 | 0.273 | 0.302 | 0.355 | 0.402 | 0.16x |
+| 1,000 | 384 | 1024 | 1 | 0.629 | 0.656 | 0.440 | 0.464 | 0.535 | 0.552 | 0.70x |
+| 1,000 | 384 | 1024 | 10 | 0.931 | 0.958 | 0.382 | 0.429 | 0.539 | 0.564 | 0.41x |
+| 1,000 | 384 | 1024 | 64 | 6.581 | 7.359 | 0.381 | 0.412 | 0.559 | 0.750 | 0.06x |
+| 10,000 | 384 | 1 | 1 | 0.085 | 0.103 | 0.263 | 0.294 | 0.287 | 0.313 | 3.09x |
+| 10,000 | 384 | 1 | 10 | 0.104 | 0.119 | 0.256 | 0.304 | 0.334 | 0.371 | 2.46x |
+| 10,000 | 384 | 1 | 64 | 0.350 | 0.365 | 0.271 | 0.327 | 0.363 | 0.387 | 0.77x |
+| 10,000 | 384 | 64 | 1 | 0.252 | 0.269 | 0.302 | 0.328 | 0.336 | 0.399 | 1.20x |
+| 10,000 | 384 | 64 | 10 | 0.370 | 0.386 | 0.322 | 0.349 | 0.397 | 0.436 | 0.87x |
+| 10,000 | 384 | 64 | 64 | 4.356 | 4.387 | 0.317 | 0.347 | 0.427 | 0.460 | 0.07x |
+| 10,000 | 384 | 1024 | 1 | 4.541 | 4.898 | 1.332 | 1.416 | 2.158 | 2.232 | 0.29x |
+| 10,000 | 384 | 1024 | 10 | 4.884 | 4.976 | 1.281 | 1.369 | 2.407 | 2.447 | 0.26x |
+| 10,000 | 384 | 1024 | 64 | 18.463 | 18.599 | 1.321 | 1.359 | 2.908 | 3.253 | 0.07x |
+| 100,000 | 384 | 1 | 1 | 0.362 | 0.372 | 0.636 | 0.698 | 0.691 | 0.747 | 1.76x |
+| 100,000 | 384 | 1 | 10 | 0.381 | 0.422 | 0.644 | 0.689 | 1.025 | 1.126 | 1.69x |
+| 100,000 | 384 | 1 | 64 | 0.955 | 1.029 | 0.632 | 0.749 | 1.033 | 1.114 | 0.66x |
+| 100,000 | 384 | 64 | 1 | 3.834 | 4.380 | 1.200 | 1.352 | 1.535 | 1.702 | 0.31x |
+| 100,000 | 384 | 64 | 10 | 4.006 | 4.113 | 1.199 | 1.324 | 1.853 | 1.908 | 0.30x |
+| 100,000 | 384 | 64 | 64 | 13.788 | 13.909 | 1.166 | 1.222 | 1.961 | 2.003 | 0.08x |
+| 100,000 | 384 | 1024 | 1 | 51.149 | 53.570 | 10.100 | 10.506 | 21.753 | 22.383 | 0.20x |
+| 100,000 | 384 | 1024 | 10 | 51.921 | 55.097 | 10.208 | 10.543 | 22.809 | 23.466 | 0.20x |
+| 100,000 | 384 | 1024 | 64 | 83.701 | 85.400 | 10.408 | 10.924 | 24.301 | 24.870 | 0.12x |
+| 1,000,000 | 384 | 1 | 1 | 3.127 | 3.840 | 4.702 | 4.852 | 4.408 | 4.681 | 1.50x |
+| 1,000,000 | 384 | 1 | 10 | 3.159 | 3.194 | 5.235 | 5.395 | 7.181 | 7.300 | 1.66x |
+| 1,000,000 | 384 | 1 | 64 | 4.147 | 4.219 | 5.235 | 5.521 | 7.501 | 7.642 | 1.26x |
+| 1,000,000 | 384 | 64 | 1 | 40.628 | 40.714 | 9.183 | 9.321 | 17.464 | 17.951 | 0.23x |
+| 1,000,000 | 384 | 64 | 10 | 42.019 | 43.669 | 9.263 | 9.508 | 19.204 | 20.091 | 0.22x |
+| 1,000,000 | 384 | 64 | 64 | 60.518 | 61.543 | 9.334 | 9.474 | 20.164 | 20.516 | 0.15x |
+| 1,000,000 | 384 | 1024 | 1 | 648.519 | 676.961 | 121.511 | 122.023 | 273.274 | 276.722 | 0.19x |
+| 1,000,000 | 384 | 1024 | 10 | 678.845 | 699.730 | 118.693 | 120.746 | 262.854 | 267.638 | 0.17x |
+| 1,000,000 | 384 | 1024 | 64 | 799.489 | 806.750 | 121.409 | 122.007 | 273.430 | 275.532 | 0.15x |
+| 1,000 | 768 | 1 | 1 | 0.141 | 0.154 | 0.221 | 0.261 | 0.328 | 0.395 | 1.57x |
+| 1,000 | 768 | 1 | 10 | 0.135 | 0.150 | 0.252 | 0.299 | 0.320 | 0.352 | 1.87x |
+| 1,000 | 768 | 1 | 64 | 0.350 | 0.368 | 0.249 | 0.271 | 0.340 | 0.439 | 0.71x |
+| 1,000 | 768 | 64 | 1 | 0.111 | 0.126 | 0.229 | 0.260 | 0.313 | 0.351 | 2.06x |
+| 1,000 | 768 | 64 | 10 | 0.154 | 0.185 | 0.256 | 0.283 | 0.331 | 0.359 | 1.66x |
+| 1,000 | 768 | 64 | 64 | 0.686 | 0.698 | 0.251 | 0.286 | 0.327 | 0.384 | 0.37x |
+| 1,000 | 768 | 1024 | 1 | 0.605 | 0.790 | 0.448 | 0.477 | 0.633 | 0.691 | 0.74x |
+| 1,000 | 768 | 1024 | 10 | 1.092 | 1.121 | 0.431 | 0.503 | 0.733 | 0.810 | 0.39x |
+| 1,000 | 768 | 1024 | 64 | 7.220 | 7.307 | 0.402 | 0.430 | 0.742 | 0.799 | 0.06x |
+| 10,000 | 768 | 1 | 1 | 0.124 | 0.135 | 0.279 | 0.312 | 0.338 | 0.388 | 2.26x |
+| 10,000 | 768 | 1 | 10 | 0.143 | 0.169 | 0.313 | 0.425 | 0.374 | 0.408 | 2.18x |
+| 10,000 | 768 | 1 | 64 | 0.377 | 0.390 | 0.317 | 0.420 | 0.405 | 0.444 | 0.84x |
+| 10,000 | 768 | 64 | 1 | 0.489 | 0.614 | 0.382 | 0.412 | 0.484 | 0.519 | 0.78x |
+| 10,000 | 768 | 64 | 10 | 0.726 | 0.848 | 0.416 | 0.442 | 0.551 | 0.625 | 0.57x |
+| 10,000 | 768 | 64 | 64 | 4.895 | 4.970 | 0.352 | 0.394 | 0.551 | 0.795 | 0.07x |
+| 10,000 | 768 | 1024 | 1 | 8.192 | 8.406 | 1.639 | 1.673 | 4.874 | 5.038 | 0.20x |
+| 10,000 | 768 | 1024 | 10 | 8.807 | 8.974 | 1.655 | 1.690 | 5.256 | 5.520 | 0.19x |
+| 10,000 | 768 | 1024 | 64 | 29.591 | 29.918 | 1.745 | 1.831 | 5.716 | 5.969 | 0.06x |
+| 100,000 | 768 | 1 | 1 | 0.691 | 0.710 | 1.007 | 1.054 | 1.099 | 1.171 | 1.46x |
+| 100,000 | 768 | 1 | 10 | 0.711 | 0.764 | 0.976 | 1.014 | 1.413 | 1.465 | 1.37x |
+| 100,000 | 768 | 1 | 64 | 1.293 | 1.370 | 0.975 | 1.002 | 1.461 | 1.552 | 0.75x |
+| 100,000 | 768 | 64 | 1 | 8.534 | 9.064 | 1.757 | 1.989 | 3.779 | 3.827 | 0.21x |
+| 100,000 | 768 | 64 | 10 | 8.843 | 9.031 | 1.766 | 1.938 | 3.901 | 4.204 | 0.20x |
+| 100,000 | 768 | 64 | 64 | 23.074 | 23.318 | 1.676 | 1.735 | 3.996 | 4.147 | 0.07x |
+| 100,000 | 768 | 1024 | 1 | 91.202 | 96.850 | 15.445 | 16.342 | 49.385 | 50.283 | 0.17x |
+| 100,000 | 768 | 1024 | 10 | 94.637 | 98.835 | 15.400 | 16.270 | 50.480 | 51.233 | 0.16x |
+| 100,000 | 768 | 1024 | 64 | 179.747 | 182.267 | 15.451 | 16.174 | 51.373 | 52.252 | 0.09x |
+| 1,000,000 | 768 | 1 | 1 | 6.349 | 6.433 | 13.467 | 13.773 | 13.078 | 13.676 | 2.12x |
+| 1,000,000 | 768 | 1 | 10 | 6.434 | 6.510 | 13.392 | 13.771 | 11.734 | 11.940 | 2.08x |
+| 1,000,000 | 768 | 1 | 64 | 7.668 | 7.958 | 13.390 | 13.813 | 11.873 | 12.047 | 1.75x |
+| 1,000,000 | 768 | 64 | 1 | 87.083 | 88.302 | 15.423 | 15.832 | 39.690 | 40.050 | 0.18x |
+| 1,000,000 | 768 | 64 | 10 | 88.422 | 89.271 | 15.473 | 15.908 | 40.321 | 40.672 | 0.17x |
+| 1,000,000 | 768 | 64 | 64 | 123.240 | 124.150 | 15.601 | 16.070 | 40.223 | 40.779 | 0.13x |
+| 1,000,000 | 768 | 1024 | 1 | 1197.968 | 1241.500 | 154.281 | 155.529 | 494.941 | 498.183 | 0.13x |
+| 1,000,000 | 768 | 1024 | 10 | 1210.882 | 1240.714 | 156.298 | 157.732 | 504.195 | 505.345 | 0.13x |
+| 1,000,000 | 768 | 1024 | 64 | 1415.214 | 1428.729 | 155.017 | 156.550 | 507.176 | 508.919 | 0.11x |
+<!-- phase3-bench-table:end -->
+
+### Neighbours (`scripts/neighbors.py`, `results/phase3/neighbors.json`)
+
+Run in the same Kaggle kernel: every task (a) test 8-K (2,191) is a query against the train-split corpus (8,582), k=10, using the kernel. **Precision@10** (share of the 10 neighbours with the query's event type) is **0.928**, against a chance baseline of **0.334** (the sum of squared class shares on the train split, the expected agreement for random neighbours). Torch gives the same 0.928, and 99.86% of neighbour sets are identical to torch's; the rest differ only on ties. Weak classes are 2.03 (0.157) and 9.01-only (0.363), the same small classes that hurt the Phase 2 classifier. Caveat: the embeddings come from the task (a) classifier fine-tuned on these train labels, so high event-type agreement is partly built in. This shows the kernel retrieves sensible neighbours; it does not prove the embeddings are good general-purpose filing representations.
+
+### Gate: `scripts/check_phase3.sh`
+
+Runs `check_phase2.sh --offline` first, then: `compile_cuda.sh` for sm_75 and sm_80, pytest (CPU reference and argument validation, no GPU), all correctness cases pass and cover the full grid, `cu_sha256` in all three JSONs equals `sha256(cuda/topk_cosine.cu)`, bench rows have median and p95 and a GPU name, the README table above matches `bench.json` character for character, `neighbors.json` has precision@10 and baseline, and a secret scan. `--offline` skips the Kaggle status call. `--self-test` plants a `.cu` edit after the run, a correctness case with mismatched indices, a changed README table cell and a `.cu` with a syntax error, and passes only if all four are caught.
+
+```
+bash scripts/compile_cuda.sh               # PTX + cubin for sm_75/sm_80, no GPU needed
+bash cuda/kaggle/push.sh kernel && bash cuda/kaggle/push.sh wait && bash cuda/kaggle/push.sh output
+python scripts/plot_bench.py               # bench.png + README table from bench.json
+bash scripts/check_phase3.sh --offline
+```
+

@@ -1,0 +1,322 @@
+{
+ "cu_sha256": "29981c936df6bc71d4b53615d43f0f4e12cf581cab805ac98519e08cada4582e",
+ "gpu": "Tesla T4",
+ "compute_capability": "7.5",
+ "torch": "2.11.0+cu130",
+ "cuda_runtime": "13.0",
+ "nvcc": "Build cuda_13.0.r13.0/compiler.36424714_0",
+ "build_seconds": 31.034,
+ "embeddings_sha256": "451cd53a2c6502f242757a2fac9f3f62194939dcf34e42baede2ef2d140ca3a2",
+ "torch_precision_at_10": 0.928298,
+ "neighbour_sets_equal_to_torch": 0.998631,
+ "k": 10,
+ "n_queries": 2191,
+ "n_corpus": 8582,
+ "precision_at_10": 0.928298,
+ "baseline": 0.334137,
+ "lift": 2.778191,
+ "per_class_precision_at_10": {
+  "1.01": 0.783505,
+  "2.02": 0.984547,
+  "2.03": 0.157143,
+  "5.02": 0.976,
+  "5.07": 0.980303,
+  "7.01": 0.733333,
+  "8.01": 0.734673,
+  "9.01-only": 0.3625,
+  "other": 0.697727
+ },
+ "train_class_shares": {
+  "1.01": 0.054649,
+  "2.02": 0.543929,
+  "2.03": 0.003146,
+  "5.02": 0.110231,
+  "5.07": 0.028781,
+  "7.01": 0.092985,
+  "8.01": 0.109765,
+  "9.01-only": 0.025868,
+  "other": 0.030646
+ },
+ "examples": [
+  {
+   "query": "0000046765-26-000010",
+   "query_event_type": "2.02",
+   "neighbours": [
+    {
+     "accession": "0000046765-22-000004",
+     "event_type": "2.02",
+     "score": 0.993421
+    },
+    {
+     "accession": "0000078003-21-000062",
+     "event_type": "2.02",
+     "score": 0.992271
+    },
+    {
+     "accession": "0001564590-19-038205",
+     "event_type": "2.02",
+     "score": 0.991836
+    },
+    {
+     "accession": "0001564590-20-033646",
+     "event_type": "2.02",
+     "score": 0.991777
+    },
+    {
+     "accession": "0000106040-22-000030",
+     "event_type": "2.02",
+     "score": 0.991659
+    },
+    {
+     "accession": "0001193125-22-308741",
+     "event_type": "2.02",
+     "score": 0.991589
+    },
+    {
+     "accession": "0001688568-22-000072",
+     "event_type": "2.02",
+     "score": 0.991114
+    },
+    {
+     "accession": "0001174922-20-000082",
+     "event_type": "2.02",
+     "score": 0.991021
+    },
+    {
+     "accession": "0001274494-16-000085",
+     "event_type": "2.02",
+     "score": 0.990989
+    },
+    {
+     "accession": "0000007084-13-000037",
+     "event_type": "2.02",
+     "score": 0.990891
+    }
+   ]
+  },
+  {
+   "query": "0001140361-26-018910",
+   "query_event_type": "5.07",
+   "neighbours": [
+    {
+     "accession": "0001193125-14-197160",
+     "event_type": "5.07",
+     "score": 0.995819
+    },
+    {
+     "accession": "0001193125-21-153479",
+     "event_type": "5.07",
+     "score": 0.995751
+    },
+    {
+     "accession": "0001193125-20-137552",
+     "event_type": "5.07",
+     "score": 0.994082
+    },
+    {
+     "accession": "0000004977-15-000108",
+     "event_type": "5.07",
+     "score": 0.992169
+    },
+    {
+     "accession": "0000049826-22-000031",
+     "event_type": "5.07",
+     "score": 0.990586
+    },
+    {
+     "accession": "0000065984-20-000157",
+     "event_type": "5.07",
+     "score": 0.990171
+    },
+    {
+     "accession": "0001193125-17-158797",
+     "event_type": "5.07",
+     "score": 0.989986
+    },
+    {
+     "accession": "0000073124-22-000118",
+     "event_type": "5.07",
+     "score": 0.989607
+    },
+    {
+     "accession": "0001193125-14-150976",
+     "event_type": "5.07",
+     "score": 0.989451
+    },
+    {
+     "accession": "0000004977-13-000042",
+     "event_type": "5.07",
+     "score": 0.989122
+    }
+   ]
+  },
+  {
+   "query": "0000093751-24-000022",
+   "query_event_type": "2.02",
+   "neighbours": [
+    {
+     "accession": "0000093751-22-000614",
+     "event_type": "2.02",
+     "score": 0.994891
+    },
+    {
+     "accession": "0000093751-20-000973",
+     "event_type": "2.02",
+     "score": 0.994635
+    },
+    {
+     "accession": "0000093751-21-000534",
+     "event_type": "2.02",
+     "score": 0.994327
+    },
+    {
+     "accession": "0000093751-21-000688",
+     "event_type": "2.02",
+     "score": 0.993324
+    },
+    {
+     "accession": "0000093751-17-000426",
+     "event_type": "2.02",
+     "score": 0.992878
+    },
+    {
+     "accession": "0000093751-18-000471",
+     "event_type": "2.02",
+     "score": 0.992653
+    },
+    {
+     "accession": "0000093751-18-000432",
+     "event_type": "2.02",
+     "score": 0.992559
+    },
+    {
+     "accession": "0000093751-14-000003",
+     "event_type": "2.02",
+     "score": 0.990755
+    },
+    {
+     "accession": "0000093751-16-000577",
+     "event_type": "2.02",
+     "score": 0.98951
+    },
+    {
+     "accession": "0001193125-14-388392",
+     "event_type": "2.02",
+     "score": 0.982717
+    }
+   ]
+  },
+  {
+   "query": "0000851968-24-000021",
+   "query_event_type": "2.02",
+   "neighbours": [
+    {
+     "accession": "0000851968-21-000076",
+     "event_type": "2.02",
+     "score": 0.995975
+    },
+    {
+     "accession": "0000851968-18-000096",
+     "event_type": "2.02",
+     "score": 0.99499
+    },
+    {
+     "accession": "0000851968-19-000015",
+     "event_type": "2.02",
+     "score": 0.994014
+    },
+    {
+     "accession": "0001144204-15-024480",
+     "event_type": "2.02",
+     "score": 0.991441
+    },
+    {
+     "accession": "0000701985-21-000007",
+     "event_type": "2.02",
+     "score": 0.990977
+    },
+    {
+     "accession": "0001193125-13-194087",
+     "event_type": "2.02",
+     "score": 0.990941
+    },
+    {
+     "accession": "0001039684-15-000014",
+     "event_type": "2.02",
+     "score": 0.990804
+    },
+    {
+     "accession": "0001193125-13-408942",
+     "event_type": "2.02",
+     "score": 0.9906
+    },
+    {
+     "accession": "0000007084-15-000002",
+     "event_type": "2.02",
+     "score": 0.990499
+    },
+    {
+     "accession": "0000051434-15-000026",
+     "event_type": "2.02",
+     "score": 0.990444
+    }
+   ]
+  },
+  {
+   "query": "0001104659-26-047702",
+   "query_event_type": "2.02",
+   "neighbours": [
+    {
+     "accession": "0001558370-22-001343",
+     "event_type": "2.02",
+     "score": 0.999841
+    },
+    {
+     "accession": "0001558370-21-009602",
+     "event_type": "2.02",
+     "score": 0.999562
+    },
+    {
+     "accession": "0001558370-21-005259",
+     "event_type": "2.02",
+     "score": 0.999555
+    },
+    {
+     "accession": "0001558370-20-008798",
+     "event_type": "2.02",
+     "score": 0.999554
+    },
+    {
+     "accession": "0001558370-20-005741",
+     "event_type": "2.02",
+     "score": 0.999545
+    },
+    {
+     "accession": "0001297996-19-000109",
+     "event_type": "2.02",
+     "score": 0.999499
+    },
+    {
+     "accession": "0001297996-18-000138",
+     "event_type": "2.02",
+     "score": 0.999459
+    },
+    {
+     "accession": "0001628280-20-011635",
+     "event_type": "2.02",
+     "score": 0.988745
+    },
+    {
+     "accession": "0001628280-20-001356",
+     "event_type": "2.02",
+     "score": 0.988468
+    },
+    {
+     "accession": "0001628280-22-011993",
+     "event_type": "2.02",
+     "score": 0.988316
+    }
+   ]
+  }
+ ]
+}
