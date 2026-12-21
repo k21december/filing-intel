@@ -8,7 +8,7 @@ Architecture and the per-phase plan are in [PLAN.md](PLAN.md). This README cover
 | Phase | State |
 | --- | --- |
 | 1: local Redpanda stream → S3, Terraform, tested `make destroy` | Done. A 5-minute live run wrote 139/139 filings to S3 (`results/phase1/stream_run.json`); destroy-and-recreate log in `results/phase1/destroy_test.log`. |
-| 2: 8-K text dataset, DistilBERT on Kaggle GPU vs XGBoost | Models trained and every metric recomputed locally; gate passes except one item: the int8 models aren't on Hugging Face yet, because `HF_TOKEN` is read-only. See [Phase 2: what's left](#phase-2-whats-left). |
+| 2: 8-K text dataset, DistilBERT on Kaggle GPU vs XGBoost | Done. Models trained on Kaggle GPU (1.18 h), every metric recomputed locally, int8 ONNX models in the private HF repo `k21december/filing-intel-models` with matching SHA-256; `bash scripts/check_phase2.sh` passes. |
 
 ## Phase 1: local stream to S3
 
@@ -127,9 +127,9 @@ The models are exported locally from the fine-tuned fp16 weights (`ml/export_onn
 - **Retraining every 3 years**, not every year (the brief allows 2 or 3), to keep GPU time bounded.
 - **The ONNX export runs locally from Kaggle-trained weights**, not inside the kernel, for the int8 accuracy reason above. Training itself stays on the GPU.
 
-### Phase 2: what's left
+### Phase 2: model upload
 
-- **Upload the int8 models to Hugging Face.** The `HF_TOKEN` in the environment is fine-grained with only `repo.content.read`, so creating `k21december/filing-intel-models` returns 403. `results/phase2/models_manifest.json` is already committed with the local SHA-256 hashes, file sizes and headline metrics of both int8 models (`python -m ml.upload_hf --manifest-only`, no retraining), with `hf_uploaded: false`. `bash scripts/check_phase2.sh --offline` passes. The online gate still fails, on purpose, until the files really are on HF: with a token that can create and write repos, run `python -m ml.upload_hf`. It uploads, sets `hf_uploaded: true`, and then the online gate compares the remote LFS hashes against the manifest.
+The two int8 models and the tokenizer live in the private HF repo `k21december/filing-intel-models`, uploaded with `python -m ml.upload_hf` (HF API, not git). `results/phase2/models_manifest.json` records each file's SHA-256 and size and sets `hf_uploaded: true`. The online gate re-reads the remote LFS hashes and checks that the repo is still private. The first attempt failed with a 403 because the token was read-only; a write-scoped token fixed it, with no retraining.
 
 ### Gate: `scripts/check_phase2.sh`
 
