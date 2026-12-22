@@ -25,3 +25,21 @@ STANDING BUILD RULES FROM KRISH (Dec 22, 2026):
 4. If a fix attempt changes no files, stop and ping Krish. That means you're stuck.
 5. Every failure ping must include: the exact failing check line, its type (code bug, needs me, broken check), what you tried, and the one thing you need from Krish.
 6. Exclude BUILDLOG.md and other log files from clean-tree checks in every project.
+
+## CHANGED PLAN FROM KRISH (Dec 22, 2026, 5:13 AM IST): filing-intel RAG after Phase 6
+
+Do not start this during Phase 5 or Phase 6. Build it only after Phase 6 has finished.
+
+Build the "ask questions about SEC filings" RAG piece in LangGraph as a multi-agent graph.
+Nodes:
+- router: picks XBRL numbers, filing text, or both
+- retriever: existing embeddings + CUDA top-k
+- analyst: answers with a citation for every claim
+- fact-checker: verifies each claim and number against the retrieved chunks and XBRL data
+- critic: sends flagged answers back, max 3 retries
+
+Answers only from retrieved chunks, with filing and section citations.
+
+Eval: the same 50-question set, run two ways: single-pass RAG vs the LangGraph graph. Report answer accuracy, citation accuracy, latency and cost per question for both.
+
+Rules: push to GitHub after each phase, with a secret scan first. Ping Krish after each phase with what got done and the total cost so far. End with real measured numbers in RESUME_FACTS.md, no made-up results. If this would cost more than $10 in API usage, stop and ask first. AWS stays on the Free plan, under the $5 budget, and only Lambda, S3, ECR and CloudWatch. Snowflake: stop if more than 8 credits are used. Ask before make destroy. The Dec 22 standing build rules above still apply, including preflight, classifying failed checks, and never editing check or test files without approval.
