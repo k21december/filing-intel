@@ -18,6 +18,9 @@ variable "image_tag" { default = "placeholder" }
 variable "memory_mb" { default = 1536 } # sized from results/phase5/memory_bench.json
 variable "deadline_utc" { default = "" }
 variable "window_start_utc" { default = "" }
+# A cron with a year field bounds the window inside AWS: it can only fire during those hours,
+# so the window starts and ends even if no local process is alive (see README, Phase 5 deviations).
+variable "schedule_expression" { default = "rate(1 minute)" }
 variable "create_lambda" {
   description = "false on the first apply: the Lambda needs an image in ECR that only exists after the repo does"
   default     = true
@@ -129,7 +132,7 @@ resource "aws_lambda_function_event_invoke_config" "scorer" {
 
 resource "aws_cloudwatch_event_rule" "schedule" {
   name                = "filing-intel-schedule"
-  schedule_expression = "rate(1 minute)"
+  schedule_expression = var.schedule_expression
   state               = "DISABLED" # enabled only for the Phase 5 latency window
 }
 

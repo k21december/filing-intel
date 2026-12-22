@@ -11,7 +11,7 @@ Architecture and the per-phase plan are in [PLAN.md](PLAN.md). This README cover
 | 2: 8-K text dataset, DistilBERT on Kaggle GPU vs XGBoost | Done. Models trained on Kaggle GPU (1.18 h), every metric recomputed locally, int8 ONNX models in the private HF repo `k21december/filing-intel-models` with matching SHA-256; `bash scripts/check_phase2.sh` passes. |
 | 3: CUDA cosine top-k kernel, correctness vs torch, Kaggle T4 benchmark | Done. 158/158 correctness cases pass on a Tesla T4; kernel beats torch for one query (1.37-3.1x at k<=10) and loses for batches; neighbour precision@10 0.928 vs 0.334 chance. `bash scripts/check_phase3.sh` passes. |
 | 4: Snowflake RAW load, dbt staging → marts with tests | Done. 21,125 rows (21,026 filings) in `RAW.SCORED_FILINGS`; `dbt build` 26/26 nodes pass, 22 of them tests (`results/dbt/run_results.json`); marts exported to `results/dbt/` and an independent pandas recompute of `daily_signals` matches exactly (20,979 rows); FI_MON at 0.06 of 8 credits. `bash scripts/check_phase4.sh` passes. |
-| 5: Lambda scorer on a bounded schedule, EDGAR-to-scored-row latency | In progress. Image deployed (digest in `results/phase5/deploy.json`, RIE parity max diff 0.0); schedule DISABLED; watchdog armed for the window starting 2026-12-22 08:00 ET. |
+| 5: Lambda scorer on a bounded schedule, EDGAR-to-scored-row latency | In progress. Image deployed (digest in `results/phase5/deploy.json`, RIE parity max diff 0.0). The rule is armed on `cron(* 13-23 22 12 ? 2026)`, so it fires only 2026-12-22 08:00-18:59 ET, and the Lambda turns it off itself after 23:55 UTC. Report, Snowflake reload and gate come after the window. |
 
 ## Phase 1: local stream to S3
 
@@ -329,14 +329,14 @@ bash scripts/check_phase4.sh            # --offline / --self-test
 ## Phase 5: Lambda scorer and EDGAR-to-scored-row latency
 
 ```
-EventBridge rate(1 min) ──► Lambda filing-intel-scorer (container, 1536 MB, 60 s timeout)
-   (ENABLED only in the      ├─ DEADLINE_UTC passed? -> disable own rule, return
-    measurement window)      ├─ state/seen.json (S3)  ── accessions already handled
+EventBridge cron(* 13-23 22 12 ? 2026) ──► Lambda filing-intel-scorer (container, 1536 MB, 60 s timeout)
+   (fires every minute, only  ├─ DEADLINE_UTC passed? -> disable own rule, return
+    inside the window)        ├─ state/seen.json (S3)  ── accessions already handled
                              ├─ stream/edgar_feed.py  ── 8-K + 10-Q current feeds, 8 req/s bucket
                              ├─ .hdr.sgml + text      ── ACCEPTANCE-DATETIME ET -> UTC
                              ├─ ml/scoring.py         ── int8 ONNX, same rules as Phase 4
                              └─► s3://filing-intel-38d1bbd7/scored/yyyy/mm/dd/{accession}.json.gz
-local box: scripts/latency_window.sh (setsid) enables the rule at window start, disables it at the end
+local box, after the window: scripts/window_close.sh confirms DISABLED, writes .state/window_done
 ```
 
 ### Design choices, and why
@@ -349,7 +349,7 @@ local box: scripts/latency_window.sh (setsid) enables the rule at window start, 
 - **Memory 1536 MB, from a local benchmark** (`results/phase5/memory_bench.json`, RIE with `--cpus = memory/1769` to mimic Lambda's CPU share). Warm scoring of one 8-K 2.02 took 632 ms at 1024 MB, 404 ms at 1536 MB and 310 ms at 2048 MB, with peak memory about 480 MB. 1536 MB buys most of the speedup. 2048 MB would cost 33% more GB-seconds for 94 ms. ONNX Runtime is pinned to 1 thread because Lambda's fractional vCPU made extra threads slower.
 - **Caps per invocation:** at most 25 filings, and no new filing is started with under 20 s left (timeout 60 s). The leftovers are picked up on the next tick, oldest first. A 403/429 that survives edgar_feed's 1+2+4 s backoff ends the invocation instead of retrying in a loop. A filing that keeps failing is marked seen after 3 tries, so it can't loop forever.
 - **Overlap-safe writes.** Scored objects are written with `IfNoneMatch='*'`. If two invocations overlap and pick up the same filing, the second write is rejected, and the first `scored_ts` stands.
-- **Two independent off switches.** (1) The Lambda's `DEADLINE_UTC` env var: past it, or when unset, the handler disables its own rule and returns. (2) `scripts/latency_window.sh` on this box: it enables the rule at the window start and disables it when ≥ 100 filings have been scored or the deadline passes, and also on SIGTERM, with the 72 h hard cap built in. Either one alone stops the spend. The watchdog is tested under `env -i HOME=$HOME PATH=/usr/bin:/bin` with aws/terraform stubbed (`tests/test_latency_window.py`). Credentials come only from the environment it inherits, and nothing writes them anywhere.
+- **Off switches.** The rule's cron has a year field, so AWS stops firing it after 2026-12-22 23:59 UTC. That's the first switch, and it needs nothing on this box. (2) The Lambda's `DEADLINE_UTC` env var: past it, or when unset, the handler disables its own rule and returns. (3) `scripts/latency_window.sh` on this box: it enables the rule at the window start and disables it when ≥ 100 filings have been scored or the deadline passes, and also on SIGTERM, with the 72 h hard cap built in. It isn't used for the 2026-12-22 window; see the deviation below. The watchdog is tested under `env -i HOME=$HOME PATH=/usr/bin:/bin` with aws/terraform stubbed (`tests/test_latency_window.py`). Credentials come only from the environment it inherits, and nothing writes them anywhere.
 - **The window runs on a weekday, 08:00-16:00 ET.** That's when 8-K volume is high. Phase 5 code was finished on Monday 2026-12-21 at 18:00 ET, outside that window, so the image went out with the rule DISABLED, and the watchdog was armed for Tuesday 2026-12-22 08:00 ET (13:00 UTC).
 
 ### What the latency number includes, and what it doesn't
@@ -364,4 +364,5 @@ local box: scripts/latency_window.sh (setsid) enables the rule at window start, 
 ### Deviations from the brief (and why)
 
 - **The image is 415 MB in ECR (compressed), over the 400 MB target.** The two int8 models are 139 MB each because Phase 2 kept the embeddings and LayerNorm in fp32 for accuracy (see the Phase 2 int8 notes). The Lambda base image is about 190 MB compressed, and our layers are pip packages (110 MB uncompressed, with onnxruntime's offline tooling and test suites stripped) plus the models. Getting under 400 MB would mean re-quantizing the embeddings and redoing the Phase 2 accuracy checks. That isn't worth it for 15 MB: it doesn't change cost, and the cold start is ~1 s of init.
+- **The window is bounded in AWS, not by the local watchdog, and runs 08:00-18:55 ET instead of "until 100 filings or 24 h".** The first watchdog was armed at 18:19 ET on 2026-12-21 but never reached the window. The build engine killed it as a leftover process at 19:14 ET (BUILDLOG.md), and its SIGTERM trap switched the rule off, which is what it's meant to do. A window that depends on a local process this box may kill can't be trusted. So the rule now uses `cron(* 13-23 22 12 ? 2026)` (every minute, 13:00-23:59 UTC on that one day) and was enabled ahead of time. Nothing fires before 13:00 UTC. `DEADLINE_UTC=2026-12-22T23:55:00Z` makes the 23:56 tick disable the rule, and after 23:59 the cron can never match again. The cost is that the run doesn't stop early once it has 100 filings. It's about 660 invocations, well inside the free tier, and far below the 72 h cap. `scripts/window_close.sh` (tested under `env -i`) disables the rule once more, checks DISABLED, and writes `.state/window_done` with end = min(now, deadline) for `latency_report.py`.
 - **No extra AWS services:** state lives in one S3 object (no DynamoDB) and there's no reserved concurrency (see Phase 1).
