@@ -1,0 +1,74 @@
+{
+ "n": 203,
+ "median_s": 65.696656,
+ "p95_s": 96.14837,
+ "p99_s": 111.182554,
+ "min_s": 26.619851,
+ "max_s": 124.004665,
+ "mean_s": 66.18674,
+ "excluded_accepted_outside_window": 0,
+ "poll_gap": {
+  "n": 203,
+  "median_s": 63.894983,
+  "p95_s": 92.862724,
+  "p99_s": 110.546555,
+  "min_s": 25.921853,
+  "max_s": 123.328062,
+  "mean_s": 64.480791,
+  "share_of_total_latency": 0.974225
+ },
+ "by_form": {
+  "10-Q": {
+   "n": 7,
+   "median_s": 62.678411,
+   "p95_s": 73.528098,
+   "p99_s": 74.041493,
+   "min_s": 33.658398,
+   "max_s": 74.169842,
+   "mean_s": 59.26105
+  },
+  "10-Q/A": {
+   "n": 1,
+   "median_s": 72.876469,
+   "p95_s": 72.876469,
+   "p99_s": 72.876469,
+   "min_s": 72.876469,
+   "max_s": 72.876469,
+   "mean_s": 72.876469
+  },
+  "8-K": {
+   "n": 190,
+   "median_s": 66.544574,
+   "p95_s": 96.519397,
+   "p99_s": 111.666283,
+   "min_s": 26.619851,
+   "max_s": 124.004665,
+   "mean_s": 66.557163
+  },
+  "8-K/A": {
+   "n": 5,
+   "median_s": 63.384398,
+   "p95_s": 63.956546,
+   "p99_s": 63.980858,
+   "min_s": 47.81044,
+   "max_s": 63.986936,
+   "mean_s": 60.468692
+  }
+ },
+ "window": {
+  "start_utc": "2026-12-22T13:00:00Z",
+  "end_utc": "2026-12-22T23:55:00Z",
+  "stop_reason": "aws_bounded",
+  "hours": 10.916667
+ },
+ "invocations": 655,
+ "cold_starts": 7,
+ "cold_init_ms_median": 509.69,
+ "cold_duration_ms_median": 5439.12,
+ "cold_total_ms_median": 5959.72,
+ "warm_duration_ms_median": 2301.205,
+ "warm_duration_ms_p95": 12157.14,
+ "max_mem_mb": 881,
+ "gb_seconds": 4109.7585,
+ "definition": "latency_s = scored_ts (Lambda clock, after S3-bound row built) - edgar_accepted_ts (EDGAR ACCEPTANCE-DATETIME, ET->UTC); percentiles = numpy linear interpolation"
+}
