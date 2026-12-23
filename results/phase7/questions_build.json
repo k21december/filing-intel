@@ -1,0 +1,16 @@
+{
+ "seed": 7,
+ "counts": {
+  "xbrl": 20,
+  "text": 20,
+  "both": 10
+ },
+ "generator_model": "gpt-4.1",
+ "build_cost": {
+  "usd": 0.031642,
+  "calls": 20,
+  "tokens_in": 11481,
+  "tokens_out": 1085
+ },
+ "questions_sha256": "8616f4cb1e2b666be84c0167098193ffd2330d35d3698337c701687d4ef7a691"
+}

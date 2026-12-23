@@ -1,0 +1,33 @@
+{
+ "system": "single_pass",
+ "chat_model": "gpt-4.1-mini",
+ "n": 50,
+ "answer_accuracy": 0.88,
+ "citation_accuracy": 0.82,
+ "retrieval_recall": 0.92,
+ "latency_median_s": 2.274783,
+ "latency_p95_s": 4.135533,
+ "latency_mean_s": 2.832236,
+ "cost_per_question_usd": 0.001641,
+ "cost_total_usd": 0.082026,
+ "judge_cost_total_usd": 0.01508,
+ "by_type": {
+  "both": {
+   "n": 10,
+   "answer_accuracy": 1.0,
+   "citation_accuracy": 0.6
+  },
+  "text": {
+   "n": 20,
+   "answer_accuracy": 0.8,
+   "citation_accuracy": 0.85
+  },
+  "xbrl": {
+   "n": 20,
+   "answer_accuracy": 0.9,
+   "citation_accuracy": 0.9
+  }
+ },
+ "errors": 0,
+ "questions_sha256": "8616f4cb1e2b666be84c0167098193ffd2330d35d3698337c701687d4ef7a691"
+}

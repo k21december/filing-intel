@@ -411,9 +411,33 @@ Design notes for Phase 6:
 
 `make destroy` (`infra/destroy.sh`) removes the Lambda, schedule, ECR repo, log group and IAM role, empties `raw/` and `scored/`, and keeps the bucket unless `DESTROY_BUCKET=1`. It was tested once in Phase 1 (destroy, then recreate; `results/phase1/destroy_test.log`). It runs only when Krish asks, and was not run at the end of the project.
 
+## Phase 7: RAG over filings, single-pass vs LangGraph
+
+Ask a question about a company's 8-Ks or reported numbers; get an answer where every claim cites a filing section (`<accession>#<section>#<n>`) or an XBRL fact (`xbrl:<cik>:<concept>:<start>:<end>:<accn>`). Code in `rag/`.
+
+```
+START -> router -> retriever -> analyst -> fact_checker -> critic --(clean)--> END
+                       ^            ^                         |
+                       |            +------(rewrite)----------+   max 3 retries, then flagged claims are dropped
+                       +---------------(widen to "both")------+   once, when the flags say "missing evidence"
+```
+
+- **router** (`rag/graph.py`): one LLM call picks `xbrl`, `text` or `both`. A question that names a filing ("in its 8-K filed on ...") goes to that filing's text.
+- **retriever** (`rag/retriever.py`): stage 1 picks 3 filings for the named company near the named date using the **existing Phase 2 event-type embeddings** and the **Phase 3 cosine top-k contract**. Stage 2 ranks those filings' section chunks with `text-embedding-3-small` and the same top-k. XBRL facts come from the companyfacts lake (`rag/xbrl.py`). There's no GPU on the dev box, so the eval ran the kernel's bit-compatible CPU reference. Every top-k call the graph made is logged and replayed through the CUDA kernel on a Kaggle T4 (`cuda/kaggle/rag_replay.sh`, result in `results/phase7/rag_replay.json`).
+- **analyst**: answers only from the retrieved context and splits the answer into claims, each with citation ids copied from the context. If the context lacks the answer, it says "not found".
+- **fact_checker** (`rag/factcheck.py`): deterministic checks first (every citation must be a retrieved id, and every number must appear in a cited source or XBRL value), then one LLM entailment call.
+- **critic**: no flags ends the run. Flags go back to the analyst with the objections, or to the retriever once (widened to `both`) when the evidence is missing. After 3 retries, claims that are still flagged are dropped.
+
+**Eval** (`python -m rag.eval --system both && python -m rag.eval --compare`): the same frozen 50 questions (`results/phase7/questions.jsonl`, built by `rag/questions.py`: 20 XBRL, 20 text, 10 both). Gold answers come from data, not model opinion. XBRL gold is the fact value; text gold is a span copied verbatim from the source chunk. Both systems use `gpt-4.1-mini` with the same analyst prompt, so the difference is the architecture. Numeric answers are graded by parsing numbers; free-text answers by a `gpt-4.1` judge (its cost is reported separately and not added to the systems' cost). An answer's citations count as correct only if every claim has a citation, no cited id is outside what the system retrieved, and every gold source is cited (both the fact and the press release for `both` questions). Questions run one at a time, so latency is wall-clock per question. Results: `results/phase7/{single_pass,graph}_summary.json`, per-question rows in `*_results.jsonl`, deltas in `comparison.json`, and the numbers in RESUME_FACTS.md.
+
+What it showed: the graph matched single-pass on answer accuracy and cited better, at about 2x the median latency and a somewhat higher cost per question. The fact-checker and critic catch citation mistakes; they don't find answers that retrieval missed. The first graph run scored lower (0.72 answer accuracy) because the router sent 13 of 20 text questions to XBRL only. The router prompt was fixed, and both systems were rerun from scratch for the committed numbers (BUILDLOG.md, 2026-12-23).
+
+Gate: `bash scripts/check_phase7.sh` (`--offline` skips the AWS rule check). It recomputes both summaries from the per-question rows, checks the question-file hash, checks that comparison.json matches the summaries, and checks that RESUME_FACTS cites all four metrics for both systems. It also runs the RAG unit tests and a self-test with 4 planted breaks.
+
 ## Next
 
-A RAG "ask questions about SEC filings" piece, built as a LangGraph multi-agent graph (router, retriever on the existing embeddings + CUDA top-k, analyst with citations, fact-checker, critic) and evaluated against single-pass RAG, is planned for after Phase 6 (see [CLAUDE.md](CLAUDE.md)). It is not built yet.
+- Larger, harder question set (multi-filing comparisons) where the critic loop has more to do.
+- Run the retriever on a GPU host so the CUDA kernel is in the timed path, not only replayed.
 
 ## Links
 
