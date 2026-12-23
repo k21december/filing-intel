@@ -339,6 +339,8 @@ EventBridge cron(* 13-23 22 12 ? 2026) ──► Lambda filing-intel-scorer (con
 local box, after the window: scripts/window_close.sh confirms DISABLED, writes .state/window_done
 ```
 
+**Reproducing it:** export `AWS_DEFAULT_REGION=$AWS_REGION` before running `scripts/latency_report.py`. The pinned botocore (1.45.5) reads only `AWS_DEFAULT_REGION` and fails with `NoRegionError` otherwise. The Phase 3 gate, which every later gate calls, also needs `g++` (Debian `g++-14` 14.2.0-19) so nvcc can compile the kernel.
+
 ### Design choices, and why
 
 - **The Lambda polls EDGAR itself** (PLAN.md decision): Redpanda runs on this laptop, and Lambda can't reach it without a tunnel or an always-on host. Both paths use the same `stream/edgar_feed.py`, copied into the image at build time, so the feed is parsed one way.
