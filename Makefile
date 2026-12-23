@@ -4,7 +4,7 @@ PY = .venv/bin/python
 TF = $(HOME)/bin/terraform
 export PATH := $(HOME)/bin:$(PATH)
 
-.PHONY: phase1-aws destroy-test venv test stream-up topic stream-down produce consume live up destroy check check-offline self-test
+.PHONY: phase1-aws destroy-test venv test stream-up topic stream-down produce consume live up destroy check check-offline self-test check-all final-spend readme-numbers
 
 venv:
 	python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt
@@ -60,3 +60,13 @@ phase1-aws:
 	$(MAKE) destroy-test
 	$(MAKE) live
 	bash scripts/check_phase1.sh
+
+# Phase 6: every gate (1-5 offline, then 6), README numbers block, final spend readings
+check-all:
+	bash scripts/check_all.sh
+
+readme-numbers:
+	$(PY) scripts/readme_numbers.py
+
+final-spend:
+	bash scripts/final_spend.sh

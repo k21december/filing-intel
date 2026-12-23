@@ -1,0 +1,14 @@
+{
+ "aws_cost_12mo_usd": 0.0,
+ "aws_cost_limit_usd": 5.0,
+ "aws_cost_mtd_usd": 0.0,
+ "aws_cost_source": "cached 2026-12-23",
+ "ecr_image_count": 1,
+ "ecr_image_digest": "sha256:75f2688a05323ddf88b834291f4a5d57b451f53de699ba0fac6ee37c5dea8a8d",
+ "eventbridge_rule_state": "DISABLED",
+ "make_destroy_run": false,
+ "recorded_utc": "2026-12-23T01:54:24Z",
+ "sf_credit_limit": 8.0,
+ "sf_credit_quota": 10.0,
+ "sf_used_credits": 0.14
+}
