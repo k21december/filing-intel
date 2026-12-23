@@ -1,183 +1,235 @@
 # filing-intel
 
-Live SEC 8-K/10-Q stream → text models → Snowflake marts, on a $0 budget.
-Architecture and the per-phase plan are in [PLAN.md](PLAN.md). This README covers what is built so far, why it was built that way, and where it differs from the plan.
+filing-intel streams new SEC 8-K and 10-Q filings from EDGAR, stores their text, and scores each one with two small fine-tuned text models (8-K event type, and the chance that next quarter's EPS is up year over year). The models were trained on a free Kaggle GPU, served from a scale-to-zero AWS Lambda to measure EDGAR-to-scored-row latency, and the scores feed Snowflake dbt marts with daily per-ticker signals. A custom CUDA kernel finds the past 8-Ks that read most like a given one, and the whole build ran on a $0 budget.
 
-## Status
+The plan, the full design-decision list and the engine choices are in [PLAN.md](PLAN.md). Resume-ready claims, each marked VERIFIED or UNVERIFIED, are in [RESUME_FACTS.md](RESUME_FACTS.md).
 
-| Phase | State |
-| --- | --- |
-| 1: local Redpanda stream → S3, Terraform, tested `make destroy` | Done. A 5-minute live run wrote 139/139 filings to S3 (`results/phase1/stream_run.json`); destroy-and-recreate log in `results/phase1/destroy_test.log`. |
-| 2: 8-K text dataset, DistilBERT on Kaggle GPU vs XGBoost | Done. Models trained on Kaggle GPU (1.18 h), every metric recomputed locally, int8 ONNX models in the private HF repo `k21december/filing-intel-models` with matching SHA-256; `bash scripts/check_phase2.sh` passes. |
-| 3: CUDA cosine top-k kernel, correctness vs torch, Kaggle T4 benchmark | Done. 158/158 correctness cases pass on a Tesla T4; kernel beats torch for one query (1.37-3.1x at k<=10) and loses for batches; neighbour precision@10 0.928 vs 0.334 chance. `bash scripts/check_phase3.sh` passes. |
-| 4: Snowflake RAW load, dbt staging → marts with tests | Done. 21,125 rows (21,026 filings) in `RAW.SCORED_FILINGS`; `dbt build` 26/26 nodes pass, 22 of them tests (`results/dbt/run_results.json`); marts exported to `results/dbt/` and an independent pandas recompute of `daily_signals` matches exactly (20,979 rows); FI_MON at 0.06 of 8 credits. `bash scripts/check_phase4.sh` passes. |
-| 5: Lambda scorer on a bounded schedule, EDGAR-to-scored-row latency | Done. Window 2026-12-22 13:00-23:55 UTC (10.9 h), rule now DISABLED. 203 live filings scored; latency median 65.7 s, p95 96.1 s (`results/phase5/latency.json`, rows in `latency_rows.csv`). 97% of it is the poll gap (fetched_ts - feed_updated_ts). 655 invocations, 7 cold starts (median 5.96 s incl. 0.51 s init), warm median 2.3 s, ~4110 GB-s. AWS cost $0.00. Gate: `bash scripts/check_phase5.sh`. |
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph LOCAL["Local Docker (this machine)"]
+    FEED1["EDGAR current feed (8-K, 10-Q)"] --> PROD["producer: 60 s poll, 8 req/s"]
+    PROD --> RP["Redpanda topic filings.v1"]
+    RP --> CONS["consumer: fetch text, gzip"]
+    SR["ml/score_raw.py (same ml/scoring.py)"]
+  end
+  subgraph KAGGLE["Kaggle GPU (T4)"]
+    TXT["8-K texts (private dataset)"] --> FT["DistilBERT x2: (a) event type, (b) YoY EPS up/down"]
+    FT --> ONNX["int8 ONNX models + embeddings"]
+    FT --> CUDA["CUDA cosine top-k kernel: correctness + benchmark"]
+  end
+  subgraph AWS["AWS us-east-1 (Free plan: Lambda, S3, ECR, CloudWatch)"]
+    RULE["EventBridge rule (1/min, only in the latency window)"] --> LAM["Lambda container from ECR: polls EDGAR, scores with ONNX Runtime"]
+    RAWS3["S3 raw/ (gzip text, 30-day expiry)"]
+    SCS3["S3 scored/*.json.gz"]
+  end
+  subgraph SF["Snowflake (FI_WH, FI_ROLE, FILING_INTEL)"]
+    RAWT["RAW.SCORED_FILINGS"] --> STG["dbt staging: stg_scored_filings"]
+    STG --> M1["mart: filing_events"]
+    STG --> M2["mart: daily_signals"]
+  end
+  CONS --> RAWS3
+  ONNX -->|"model files (private HF repo)"| LAM
+  ONNX --> SR
+  LAM --> SCS3
+  RAWS3 --> SR
+  SR -->|"batch load"| RAWT
+  SCS3 -->|"batch load (never per minute)"| RAWT
+  M1 --> EXP["results/dbt/ (CSV + run_results.json)"]
+  M2 --> EXP
+```
+
+Plain-text version:
+
+```
+                       LOCAL (Docker, this machine)                         KAGGLE (free GPU)
+ EDGAR current feed ──> producer (60 s poll, UA + ≤10 req/s)          8-K texts (private dataset)
+   (atom, 8-K/10-Q)        │ publishes filing events                         │
+                           v                                                  v
+                    Redpanda topic filings.v1                    DistilBERT fine-tune x2
+                           │                                     (a) 8-K event type
+                           v                                     (b) YoY EPS up/down
+                    consumer: fetch text, gzip ──> S3 raw/       -> int8 ONNX + embeddings
+                                                (30-day expiry)     + CUDA cosine top-k bench
+                                                                          │
+ AWS us-east-1 (Free plan: Lambda + S3 + ECR + CloudWatch only)           │ model files
+   EventBridge rule (1/min, enabled only during the latency window)       v
+     └─> Lambda container (ECR, ONNX Runtime CPU, both models) ──> S3 scored/*.json.gz
+           polls the same feed, fetches text, scores,                     │
+           stamps edgar_accepted_ts + scored_ts                           │ batch load (never per-minute)
+ S3 raw/ ──> ml/score_raw.py (local, same ml/scoring.py) ────────────────>│
+                                                                          v
+                                        SNOWFLAKE (FI_WH, FI_ROLE, FILING_INTEL)
+                                        RAW.SCORED_FILINGS -> dbt staging -> marts
+                                        filing_events, daily_signals (+ dbt tests)
+                                        exported to results/dbt/ as CSV/JSON
+```
+
+## Results
+
+Every number in this table is generated by `scripts/readme_numbers.py` from committed `results/` JSON; footnotes name the file, key and the script that wrote it. `python scripts/readme_numbers.py --check` proves the table is current.
+
+<!-- numbers:start -->
+| Phase | Measure | Value |
+| --- | --- | --- |
+| 1 | filings seen in the 5-min live stream run | 139 [^n1] |
+| 1 | gzip text objects written to S3 raw/ | 139 [^n2] |
+| 1 | failed events | 0 [^n3] |
+| 2 | (a) event type: DistilBERT macro-F1 (test) | 0.741066 [^n4] |
+| 2 | (a) event type: TF-IDF + logistic macro-F1 (test) | 0.803311 [^n5] |
+| 2 | (a) event type: DistilBERT accuracy (test) | 0.950707 [^n6] |
+| 2 | (a) test filings | 2191 [^n7] |
+| 2 | (b) EPS direction: text model AUC (walk-forward) | 0.612314 [^n8] |
+| 2 | (b) XGBoost AUC on the same rows | 0.651506 [^n9] |
+| 2 | (b) AUC difference, text minus XGBoost | -0.039191 [^n10] |
+| 2 | (b) difference 95% CI low (DeLong) | -0.048462 [^n11] |
+| 2 | (b) difference 95% CI high (DeLong) | -0.029921 [^n12] |
+| 2 | (b) text + XGBoost fusion AUC | 0.653246 [^n13] |
+| 2 | (b) leaky ceiling AUC (NOT a result: reads the labelled release) | 0.817154 [^n14] |
+| 2 | (b) leakage violations | 0 [^n15] |
+| 2 | (b) scored quarters | 19338 [^n16] |
+| 2 | (b) int8 ONNX AUC on a 1000-row check | 0.629112 [^n17] |
+| 2 | Kaggle T4 GPU hours, all runs | 1.182806 [^n18] |
+| 3 | correctness cases vs torch (all pass) | 158 [^n19] |
+| 3 | kernel ms, N=1M D=768 k=10, 1 query | 6.433712 [^n20] |
+| 3 | torch ms, same config | 13.392032 [^n21] |
+| 3 | kernel ms, N=1M D=768 k=10, 1024 queries | 1210.881531 [^n22] |
+| 3 | torch ms, same config | 156.298042 [^n23] |
+| 3 | neighbour event-type precision@10 | 0.928298 [^n24] |
+| 3 | chance precision@10 | 0.334137 [^n25] |
+| 4 | rows loaded into RAW.SCORED_FILINGS | 21328 [^n26] |
+| 4 | rows from the backtest | 20925 [^n27] |
+| 4 | rows from the live stream | 200 [^n28] |
+| 4 | rows from the Lambda | 203 [^n29] |
+| 5 | live filings scored in the window | 203 [^n30] |
+| 5 | window length, hours | 10.916667 [^n31] |
+| 5 | latency median, s (EDGAR accepted to scored) | 65.696656 [^n32] |
+| 5 | latency p95, s | 96.14837 [^n33] |
+| 5 | poll gap share of total latency | 0.974225 [^n34] |
+| 5 | Lambda invocations | 655 [^n35] |
+| 5 | cold starts | 7 [^n36] |
+| 5 | Lambda GB-seconds | 4109.7585 [^n37] |
+| 5 | image size in ECR, MB | 414.8 [^n38] |
+| 5 | image vs local scoring, max abs diff | 0.0 [^n39] |
+| 6 | AWS cost, month to date, USD | 0.0 [^n40] |
+| 6 | AWS cost, last 12 months, USD | 0.0 [^n41] |
+| 6 | Snowflake FI_MON credits used | 0.14 [^n42] |
+| 6 | ECR images left | 1 [^n43] |
+
+[^n1]: `results/phase1/stream_run.json` key `filings_seen`, written by `stream/run_live.py`
+[^n2]: `results/phase1/stream_run.json` key `objects_written`, written by `stream/run_live.py`
+[^n3]: `results/phase1/stream_run.json` key `failed_events`, written by `stream/run_live.py`
+[^n4]: `results/phase2/metrics.json` key `task_a.macro_f1`, written by `ml/metrics.py`
+[^n5]: `results/phase2/baselines.json` key `task_a_tfidf_logreg.test_macro_f1`, written by `ml/baselines.py`
+[^n6]: `results/phase2/metrics.json` key `task_a.accuracy`, written by `ml/metrics.py`
+[^n7]: `results/phase2/metrics.json` key `task_a.n_test`, written by `ml/metrics.py`
+[^n8]: `results/phase2/metrics.json` key `task_b.auc`, written by `ml/metrics.py`
+[^n9]: `results/phase2/metrics.json` key `task_b.xgb_auc_same_rows`, written by `ml/metrics.py`
+[^n10]: `results/phase2/metrics.json` key `task_b.auc_diff`, written by `ml/metrics.py`
+[^n11]: `results/phase2/metrics.json` key `task_b.auc_diff_ci.0`, written by `ml/metrics.py`
+[^n12]: `results/phase2/metrics.json` key `task_b.auc_diff_ci.1`, written by `ml/metrics.py`
+[^n13]: `results/phase2/metrics.json` key `task_b.fusion_auc`, written by `ml/metrics.py`
+[^n14]: `results/phase2/metrics.json` key `task_b.leaky_ceiling_auc`, written by `ml/metrics.py`
+[^n15]: `results/phase2/metrics.json` key `task_b.leakage_violations`, written by `ml/metrics.py`
+[^n16]: `results/phase2/metrics.json` key `task_b.n_scored`, written by `ml/metrics.py`
+[^n17]: `results/phase2/onnx_check.json` key `eps_dir_int8.auc_int8`, written by `ml/onnx_check.py`
+[^n18]: `results/phase2/gpu_time.json` key `total_gpu_hours`, written by `ml/assemble.py`
+[^n19]: `results/phase3/correctness.json` key `n_cases`, written by `cuda/kaggle/run_kaggle.py`
+[^n20]: `results/phase3/bench.json` key `rows[N=1000000,D=768,k=10,M=1,dtype=float16].ours_median_ms`, written by `cuda/kaggle/run_kaggle.py`
+[^n21]: `results/phase3/bench.json` key `rows[N=1000000,D=768,k=10,M=1,dtype=float16].torch_median_ms`, written by `cuda/kaggle/run_kaggle.py`
+[^n22]: `results/phase3/bench.json` key `rows[N=1000000,D=768,k=10,M=1024,dtype=float16].ours_median_ms`, written by `cuda/kaggle/run_kaggle.py`
+[^n23]: `results/phase3/bench.json` key `rows[N=1000000,D=768,k=10,M=1024,dtype=float16].torch_median_ms`, written by `cuda/kaggle/run_kaggle.py`
+[^n24]: `results/phase3/neighbors.json` key `precision_at_10`, written by `scripts/neighbors.py`
+[^n25]: `results/phase3/neighbors.json` key `baseline`, written by `scripts/neighbors.py`
+[^n26]: `results/phase4/load.json` key `snowflake_rows`, written by `ml/load_snowflake.py`
+[^n27]: `results/phase4/load.json` key `rows_by_source.backtest`, written by `ml/load_snowflake.py`
+[^n28]: `results/phase4/load.json` key `rows_by_source.stream`, written by `ml/load_snowflake.py`
+[^n29]: `results/phase4/load.json` key `rows_by_source.lambda`, written by `ml/load_snowflake.py`
+[^n30]: `results/phase5/latency.json` key `n`, written by `scripts/latency_report.py`
+[^n31]: `results/phase5/latency.json` key `window.hours`, written by `scripts/latency_report.py`
+[^n32]: `results/phase5/latency.json` key `median_s`, written by `scripts/latency_report.py`
+[^n33]: `results/phase5/latency.json` key `p95_s`, written by `scripts/latency_report.py`
+[^n34]: `results/phase5/latency.json` key `poll_gap.share_of_total_latency`, written by `scripts/latency_report.py`
+[^n35]: `results/phase5/latency.json` key `invocations`, written by `scripts/latency_report.py`
+[^n36]: `results/phase5/latency.json` key `cold_starts`, written by `scripts/latency_report.py`
+[^n37]: `results/phase5/latency.json` key `gb_seconds`, written by `scripts/latency_report.py`
+[^n38]: `results/phase5/deploy.json` key `ecr_size_mb`, written by `scripts/lambda_deploy.sh`
+[^n39]: `results/phase5/parity.json` key `max_abs_diff`, written by `scripts/lambda_local.py`
+[^n40]: `results/phase6/final_spend.json` key `aws_cost_mtd_usd`, written by `scripts/final_spend.sh`
+[^n41]: `results/phase6/final_spend.json` key `aws_cost_12mo_usd`, written by `scripts/final_spend.sh`
+[^n42]: `results/phase6/final_spend.json` key `sf_used_credits`, written by `scripts/final_spend.sh`
+[^n43]: `results/phase6/final_spend.json` key `ecr_image_count`, written by `scripts/final_spend.sh`
+<!-- numbers:end -->
 
 ## Phase 1: local stream to S3
 
-```
-EDGAR atom feed (8-K, 10-Q; every 60 s)
-   │  stream/edgar_feed.py   (shared with the Phase 5 Lambda)
-   v
-stream/producer.py ── JSON keyed by accession ──> Redpanda topic filings.v1 (3 partitions)
-                                                      │ consumer group filing-intel-s3
-                                                      v
-                                           stream/consumer.py: fetch text, gzip
-                                                      │ commit offset after the put
-                                                      v
-                      s3://filing-intel-38d1bbd7/raw/{form}/{yyyy}/{mm}/{dd}/{accession}.txt.gz
-                      (metadata accepted_ts; lifecycle deletes raw/ after 30 days)
-```
+**What:** `stream/producer.py` polls the EDGAR current feed every 60 s and publishes one JSON event per new 8-K/10-Q (keyed by accession) to Redpanda topic `filings.v1`. `stream/consumer.py` fetches the filing text, gzips it and writes `s3://filing-intel-38d1bbd7/raw/{form}/{yyyy}/{mm}/{dd}/{accession}.txt.gz`. Terraform builds S3, IAM, ECR, Lambda and the schedule, all tagged `project=filing-intel`.
 
-### Design choices, and why
+**Design choices, and why**
+- **Redpanda, not Kafka + ZooKeeper.** Same Kafka API, one container, starts in seconds. Kafka runs only locally, because MSK costs money and is always on.
+- **confluent-kafka with the idempotent producer** (`enable.idempotence`, `acks=all`), so broker retries can't write duplicates.
+- **One shared EDGAR module** (`stream/edgar_feed.py`) used by the local producer and the Phase 5 Lambda, so the feed is parsed one way. It holds the SEC User-Agent and a token bucket at 8 req/s with burst 1 (worst one-second window is 9, under SEC's cap of 10), and backs off on 403/429/5xx.
+- **Strict form allowlist** (8-K, 8-K/A, 10-Q, 10-Q/A), because EDGAR's `type=8-K` filter matches by prefix.
+- **Dedup in the producer**: an LRU of the last 5,000 accessions, saved atomically, marked seen only after the broker acks.
+- **At-least-once consumer**: auto-commit off, offset committed only after S3 accepts the object. A replay writes the same key, so the end state is identical.
+- **Stored text** is the primary document plus EX-99 exhibits, HTML stripped. Earnings numbers live in the EX-99.1 press release. The full `.txt` submission was skipped because it is mostly uuencoded images and XBRL.
+- **Acceptance time** comes from the filing's `.hdr.sgml` (US Eastern), converted to UTC with `zoneinfo`. Phase 5 latency starts from it.
 
-- **Redpanda instead of Kafka + ZooKeeper.** It speaks the same Kafka API, runs as one container and starts in seconds. It is pinned to `v26.3.2` in dev-container mode with 1 core and 1 GB. Kafka only runs locally, because MSK costs money and stays on all the time.
-- **confluent-kafka (2.16.2) instead of kafka-python.** It wraps librdkafka, which is maintained and supports the idempotent producer (`enable.idempotence`, `acks=all`). That stops broker retries from writing duplicate messages.
-- **One shared EDGAR module** (`stream/edgar_feed.py`). The local producer and the Phase 5 Lambda parse the feed the same way. It holds the SEC User-Agent constant and one token-bucket limiter per process at 8 req/s with burst 1, so the worst one-second window is 9 requests, under SEC's cap of 10. It backs off on 403, 429 and 5xx.
-- **Feed parsing.** EDGAR's `type=8-K` filter matches by prefix and returns forms like 8-K12B, so a strict allowlist keeps only 8-K, 8-K/A, 10-Q and 10-Q/A. A filing shows up once per party (Filer, Subject...), and the parser keeps the first entry for each accession.
-- **Dedup in the producer.** A bounded LRU of the last 5,000 accessions is saved atomically to `.state/producer_seen.json`, so a restart doesn't re-publish the ~200 filings the feed still lists. An accession is marked seen only after the broker acks it. A failed delivery gets retried on the next poll instead of being lost.
-- **At-least-once consumer.** Auto-commit is off. The consumer commits the offset only after S3 accepts the object. If it crashes between the put and the commit, the event is processed again and writes the same S3 key, so the end state is identical (idempotent). An event that fails 3 times is written to `.state/consumer_failed.jsonl` and skipped, so one bad filing can't block its partition.
-- **What text gets stored.** The primary document plus any EX-99 exhibits, with HTML stripped to text. 8-K earnings numbers usually sit in the EX-99.1 press release, not the 8-K cover page. The full `.txt` submission was not used because it carries uuencoded images and XBRL, which would mostly be noise. Inline-XBRL hidden headers (`ix:header`) are dropped.
-- **Acceptance time.** `ACCEPTANCE-DATETIME` comes from the filing's `.hdr.sgml`. It is US Eastern, gets converted to UTC with `zoneinfo` (so daylight saving is handled), and is stored as S3 metadata `accepted_ts`. Phase 5 latency starts from this timestamp.
+**Deviations from the brief**
+- Amendments go to `raw/8-K_A/...` (a `/` in the form name would add a fake path level). Date folders are UTC acceptance dates.
+- Two Terraform roots: `infra/bucket` and `infra/app`. `make destroy` removes compute but keeps the bucket unless `DESTROY_BUCKET=1`, because the IAM policy is scoped to this one bucket name and the name might not come back.
+- No reserved concurrency: the account's Lambda limit is 10 and AWS keeps 10 unreserved, so any reservation is rejected. Overlap stays small (1/min rule, 60 s timeout, 0 retries).
+- The log group and the IAM role are created/deleted by scoped CLI calls, because the provider needs `logs:DescribeLogGroups` and `iam:ListInstanceProfilesForRole`, which the bot may not call. The first real destroy failed on the role for exactly this reason (attempt 1 in `results/phase1/destroy_test.log`).
+- `make live` falls back to Apache Kafka 3.9.1 in KRaft mode if Docker is unavailable; the committed run used Redpanda.
+- Each measured run starts with an empty dedupe file, so the first poll pushes the whole current feed through. The sandbox sometimes pauses all processes, so run length uses a monotonic clock and the JSON records `pause_s`.
 
-### Deviations from the brief (and why)
-
-- **Amendment paths:** `8-K/A` goes to `raw/8-K_A/...`, not `raw/8-K/A/...`. A `/` in the form name would add a fake path level.
-- **Date folders are UTC acceptance dates.** A filing accepted at 19:48 ET on Dec 14 lands under `2026/12/15`. UTC matches every other timestamp in the project.
-- **Two Terraform roots instead of one:** `infra/bucket` (S3 bucket, public-access block, SSE-S3, lifecycle) and `infra/app` (ECR, IAM role, log group, Lambda, schedule). `make destroy` empties `raw/` and `scored/` and destroys `app` but keeps the bucket, unless you run `make destroy DESTROY_BUCKET=1`. The IAM policy is scoped to this one bucket name, so if the bucket were deleted and the name taken, or bucket creation weren't allowed, the bot would lose its only bucket. Compute can always be rebuilt; the bucket name might not come back.
-- **Lambda bootstrap:** on a fresh account `make up` applies `infra/app` twice (the first pass is skipped once the image exists, so reruns never delete the Lambda). First with `create_lambda=false`, which creates the ECR repo. Then it builds and pushes the placeholder image (`infra/placeholder`, AWS Lambda Python 3.12 base pinned by date tag), and then it creates the Lambda, the EventBridge target and the invoke permission. A container Lambda can't be created before its image exists.
-
-### Infra details
-
-- Every resource gets `project=filing-intel` through the provider's `default_tags`. AWS provider is pinned to `= 6.27.0` and Terraform to `~> 1.9.0` (1.9.8 in `~/bin`). Lock files are committed; state stays local and git-ignored.
-- ECR: scan on push. The lifecycle policy expires untagged images after 1 day and keeps only the newest image.
-- Lambda `filing-intel-scorer`: 1536 MB since Phase 5 (512 MB with the placeholder), 60 s timeout, async retries 0, logs to `/aws/lambda/filing-intel-scorer` with 7-day retention. The role may only write logs to `/aws/lambda/filing-intel*` and get/put objects in the bucket.
-- EventBridge rule `filing-intel-schedule` is `rate(1 minute)` and is created **DISABLED**. It only gets enabled for the Phase 5 latency window.
-- **Deviation: no reserved concurrency.** PLAN.md asked for reserved concurrency 1. This account's Lambda concurrency limit is 10 and AWS always keeps 10 unreserved, so AWS rejects any reservation. Overlap stays small anyway, because the rule fires once a minute and the timeout is 60 s, and a failed run is not retried (`maximum_retry_attempts = 0`); the next tick covers it.
-- **Deviation: log group via scoped CLI calls, not `aws_cloudwatch_log_group`.** The bot's IAM policy denies `logs:DescribeLogGroups` (an account-wide call that can't be scoped to a name), and the Terraform provider uses it to read a log group back. So `infra/app` creates and deletes the group in a `terraform_data` resource with create/destroy provisioners that only call `create-log-group`, `tag-log-group`, `put-retention-policy` and `delete-log-group` on that one name. Terraform still owns its lifecycle (`make destroy` removes it). The cost is that `terraform plan` can't spot drift on it, so the gate checks its `project` tag directly.
-- **SSE-C blocked explicitly.** AWS now blocks SSE-C (customer-provided keys) on buckets by default. The config states `blocked_encryption_types = ["SSE-C"]` so `terraform plan` shows no drift.
-- **Deviation: the IAM role is deleted by the CLI, not Terraform.** The provider's role delete first calls `iam:ListInstanceProfilesForRole`, which the bot may not call, so the first real `make destroy` failed on the role after removing everything else (see attempt 1 in `results/phase1/destroy_test.log`). `infra/destroy.sh` now drops the role from Terraform state, lets Terraform destroy the rest (including the role's inline policy), then runs `aws iam delete-role`. `infra/up.sh` re-imports the role if a half-finished destroy left it behind. For the same kind of reason the gate reads the role's tags with `iam:GetRole` (allowed) instead of `iam:ListRoleTags` (denied).
-- **One command for the live run: `scripts/stream_run.sh` (`make live`).** It starts the broker, runs producer + consumer against the live EDGAR feed for 5 minutes (`MINUTES=`), writes `results/phase1/stream_run.json`, and stops everything (a trap tears the broker down even on Ctrl-C or `timeout`). Broker choice: Docker Redpanda if `docker info` works (plain or passwordless `sudo`), else Apache Kafka 3.9.1 in KRaft mode as a plain Java process (downloaded once to `~/tools`). Both speak the same Kafka API, so producer and consumer don't change. The JSON records which broker ran. The Kafka path was tested with a 1-minute run (28 filings to S3). The committed result is from Redpanda.
-- **Each measured run starts with an empty dedupe file** (`PRODUCER_SEEN` points at a temp file). Without it, accessions saved by earlier runs are skipped, and a quiet 5-minute window publishes nothing (one run did exactly that). So the first poll pushes the whole current feed (about 139 filings) through Kafka to S3. Re-puts are harmless: the S3 key is the accession number, so a second put overwrites the same object. The everyday `make produce` still uses the persistent `.state/producer_seen.json`.
-- **What the latency numbers in `stream_run.json` mean.** `median_publish_to_s3_s` is producer publish -> S3 put, measured on the host-wide monotonic clock. The consumer works serially, so in a run that opens with a 139-filing burst this number is mostly queueing (139 x ~0.5-0.7 s per EDGAR fetch). `median_latency_s` is EDGAR acceptance -> S3 put. It counts only filings accepted *during* the run, because older ones measure backlog rather than the pipeline. It is null when no new filing arrived in the 5 minutes (`latency_n` gives the count). The real acceptance-to-scored-row latency is Phase 5's job.
-- **This sandbox sometimes pauses every process for minutes.** A plain `date` heartbeat loop showed a 226 s gap. One run took 25 wall-clock minutes for 5 monotonic minutes, and two Redpanda runs were killed by `timeout 9m` mid-pause. That's why run length uses `time.monotonic()` and the JSON has `pause_s` (wall minus monotonic). A run with `pause_s` well above 0 has wall-clock latencies inflated by the pause and shouldn't be quoted. The committed run has `pause_s` ≈ 0.
-- `make destroy` refuses to run (exit 4, "STOP: ping Krish") if the bucket has any object outside `raw/` and `scored/`.
-
-### Gate: `scripts/check_phase1.sh`
-
-| Mode | Checks |
-| --- | --- |
-| `--offline` | pytest; every fixture feed yields only allowed forms (the gate keeps its own literal allowlist, so a code regression can't widen both); `terraform validate` on both roots; `stream_run.json` has ≥1 event and ≥1 object; the destroy log shows all 5 resources present → absent → present with both make commands exiting 0; secret scan; self-test |
-| default (online) | the above, plus `terraform plan -detailed-exitcode` with no drift on both roots; lifecycle rule (raw/, 30 days); full public-access block; `project` tag on bucket, Lambda, ECR, log group, rule and role; rule DISABLED; sampled objects under `raw/8-K` and `raw/10-Q` are gzip and decompress to filing text |
-| `--self-test` | copies the repo to a temp dir and plants 5 breaks: a 4/A fixture with the form filter regressed, a non-gzip object, `objects_written: 0`, a destroy log missing the ECR repo, and a fake AKIA key in a tracked file. It passes only if every break fails the gate with the expected reason. Current result: **5/5 caught**. |
-
-Secret scan: `git grep` for `AKIA…`, private-key PEM headers, and the literal values of `KAGGLE_KEY`/`HF_TOKEN` when those are set.
-
-### Commands
+**Gate:** `scripts/check_phase1.sh`. Offline: pytest, fixture feeds yield only allowed forms, `terraform validate` on both roots, `stream_run.json` has events and objects, the destroy log shows all resources present, absent, present again, and a secret scan. Online adds no Terraform drift, lifecycle rule, public-access block, tags, rule DISABLED, and sampled S3 objects decompress to filing text.
 
 ```
-make venv            # .venv from requirements.txt (pinned)
-make test            # pytest (fixtures only, no network)
-make stream-up       # Redpanda + topic filings.v1 (sudo docker; DOCKER= to override)
-make produce / make consume
-make live            # = timeout 9m bash scripts/stream_run.sh: broker up, 5-min live run -> results/phase1/stream_run.json, broker down
-make up / make destroy
-bash scripts/check_phase1.sh [--offline|--self-test]
-bash scripts/cost_guard.sh    # AWS cost, at most one CE call per UTC day
+make venv && make test
+make live                      # broker up, 5-min live run -> results/phase1/stream_run.json, broker down
+make up                        # Terraform both roots
+bash scripts/check_phase1.sh --offline   # or no flag (online), or --self-test
 ```
 
 ## Phase 2: 8-K text models vs XGBoost
 
-Two DistilBERT fine-tunes on 8-K text, trained on a Kaggle T4 GPU. Every number below is recomputed locally with sklearn (`ml/metrics.py`) from the committed per-row predictions in `results/phase2/*.csv.gz`. The source of truth is `results/phase2/metrics.json`, and the gate re-derives it to 1e-6.
+**What:** two DistilBERT fine-tunes on 8-K text, trained on a Kaggle T4. (a) 8-K event type (top 8 item codes plus "other"), scored by macro-F1 against a TF-IDF + logistic baseline. (b) YoY EPS direction on the sec-earnings-pipeline labels and walk-forward split, scored by AUC against XGBoost on the same rows. Every metric is recomputed locally with sklearn (`ml/metrics.py`) from the committed per-row predictions; the source of truth is `results/phase2/metrics.json`. Results are in the results table.
 
-### Results
+**Design choices, and why**
+- **DistilBERT over FinBERT:** 66M vs 110M parameters. That matters at inference: Lambda cold start, image size and per-filing latency. FinBERT's sentiment pre-tuning is not obviously better for item classification.
+- **The leakage trap (task b).** For earnings 8-Ks, `cutoff_ts` is the acceptance time of the release that prints the EPS being predicted. Reading it gives a fake near-perfect AUC. So the input is the company's most recent Item 2.02 release accepted **strictly before** `cutoff_ts` (last quarter's), truncated to 512 tokens. The gate re-checks this on every row. A "leaky ceiling" run on the release itself is reported only to show how big the trap is, never as a result. This also matches live use: a new release forecasts the next quarter, whose EPS is not public yet.
+- **Walk-forward:** a model scoring year Y trains only on rows with `test_year < Y`. `results/phase2/folds.json` lists every fold, and the gate asserts no fold trains on its scored year or later.
+- **Header masking (task a):** `Item x.xx` headers and official item titles are masked (`ml/masking.py`), so the model can't read the label off the page.
+- **int8 ONNX, exported locally.** Quantizing inside Kaggle with defaults agreed with the GPU on far too few predictions, so export moved local with MatMul-only, per-channel quantization (embeddings and LayerNorm stay fp32). `ml/onnx_check.py` compares 1,000 rows per task against the GPU (`results/phase2/onnx_check.json`).
+- Models live in the private HF repo `k21december/filing-intel-models`; `results/phase2/models_manifest.json` holds their SHA-256s.
 
-| Task | Text model (DistilBERT) | Comparison | Verdict |
-| --- | --- | --- | --- |
-| (a) 8-K event type, 9 classes, test 2024-2026, n=2,191 | macro-F1 **0.741**, accuracy 0.951 | TF-IDF + logistic regression: macro-F1 **0.803**, accuracy 0.950 | **Loses on macro-F1.** It ties on accuracy. The gap is entirely the two tiny classes, 2.03 (7 test rows, F1 0.00 vs 0.44) and 9.01-only (8 rows, 0.47 vs 0.67). |
-| (b) YoY EPS direction, walk-forward 2015-2026, n=19,338 | AUC **0.612**, accuracy 0.615, F1 0.721 | XGBoost `p_model` on the *same* 19,338 rows: AUC **0.652**, accuracy 0.644, F1 0.739 | **Loses.** AUC difference −0.039, DeLong 95% CI [−0.048, −0.030]. |
-| (b) late fusion: logistic on [XGBoost prob, text prob], fit walk-forward | AUC **0.653** (n=17,607) | XGBoost on those rows: 0.650 | **Tie.** +0.003, 95% CI [−0.001, +0.006] includes 0. |
-| (b) *leaky ceiling* (NOT a result) | AUC 0.817 (n=8,597) | | This model is fed the release at `cutoff_ts`, which prints the EPS being predicted. It shows how big the leakage trap is. It is never used as a headline number. |
+**Deviations from the brief**
+- Task (a) trained on a smaller sample than planned (counts in `results/phase2/metrics.json`) to bound download and GPU time. More data would mostly help the rare classes, which is where DistilBERT lost.
+- Retraining every 3 years instead of every year, to bound GPU time. This is a small handicap for text versus XGBoost's yearly retrain.
+- FinBERT comparison row not run.
 
-The honest summary: last quarter's earnings release alone predicts next quarter's YoY EPS direction better than chance (0.61), but worse than the XGBoost fundamentals model (0.65). Adding it to XGBoost doesn't measurably help. The leaky ceiling (0.82) is why the leakage rule matters: a careless join would have reported "text beats XGBoost by 0.17".
-
-### How the data is built, and why
-
-- **Labels and split** come from `sec-earnings-pipeline/results/predictions.csv`. It is copied to `data/`, and its SHA-256 is in `results/phase2/inputs_manifest.json`. The gate re-hashes it.
-- **Fetching** (`ml/fetch_8k.py`) reads each CIK's EDGAR submissions JSON plus its older `files` pages. It downloads each filing's full-submission `.txt` (one request instead of three), takes the 8-K body and EX-99.1 from it, strips the HTML and caches gzip text with a resumable manifest. It runs at ≤8 req/s through a shared token bucket, with the SEC User-Agent. Failures are logged; each request is retried at most twice.
-- **Leakage rule (task b).** The input is the company's most recent *earlier* Item 2.02 release (last quarter's), truncated to 512 tokens. Every row stores the source accession and `src_accepted_ts`. The gate re-checks `src_accepted_ts < cutoff_ts` on all 19,338 rows (0 violations). This also matches the live use in Phases 4-5: a new release is scored as a forecast of the *next* quarter, whose EPS isn't public yet.
-- **Walk-forward (task b).** It retrains every 3 years to fit the GPU budget. The models are `text_2015`, `text_2018`, `text_2021` and `text_2024`, and each scores its own year plus the next two. A model scoring year Y trains only on rows with `test_year < Y` (labels before Jan 1 of Y). Rows with `period_end` before 2015 (`test_year` 2014, 1,382 rows) are used as history for training only. Validation is the last 15% of each training window by time, used for early stopping. `results/phase2/folds.json` lists every fold's train and scored years, and the gate asserts that no fold trains on its scored year or later. Retraining every 3 years means the later years in a block use a slightly staler model than XGBoost's yearly retrain did, a small handicap for text.
-- **Task (a) labels.** The primary item is the first item in EDGAR's `items` field that isn't 9.01. A filing whose only item is 9.01 is "9.01-only". Item codes outside the top 8 by frequency become "other". `Item x.xx` headers and the official item titles are masked with a regex (`ml/masking.py`, unit-tested), so the model can't just read the answer off the header. The gate checks 200 sampled training texts for unmasked headers.
-- **Task (a) split** is by acceptance year: train ≤2022, val 2023, test 2024-2026.
-
-### Training (Kaggle)
-
-- distilbert-base-uncased, max_len 512, fp16, lr 3e-5, up to 3 epochs with early stopping on validation. The kernels are in `ml/kaggle/`, and the data goes up as a private Kaggle dataset holding only text and labels.
-- GPU time: **1.18 h** total, including the superseded and failed runs (`results/phase2/gpu_time.json`), well under the 6 h cap. Training never runs locally. The kernel refuses to start without a GPU.
-- Embeddings for Phase 3: the mean-pooled last hidden state of the task (a) model, float16 `[N, 768]` plus an index CSV. They are in `data/kaggle_out/a/` (git-ignored).
-
-### int8 ONNX models
-
-The models are exported locally from the fine-tuned fp16 weights (`ml/export_onnx.py`), then quantized with onnxruntime `quantize_dynamic`: MatMul weights only, per output channel, full 8-bit range. Embeddings and LayerNorm stay fp32.
-
-- The first attempt quantized inside Kaggle with defaults (per-tensor, every op). That model agreed with the GPU on only 43% of event-type predictions, so the export moved local and the settings were compared on real test rows.
-- `ml/onnx_check.py` scores 1,000 test rows per task on CPU against the GPU predictions (`results/phase2/onnx_check.json`). Event type: argmax agrees on 94.8% of rows, accuracy 0.888 vs 0.917 on GPU. EPS direction: the probabilities correlate with GPU at 0.946, AUC 0.629 vs 0.631. The gate requires agreement ≥ 0.90, an accuracy drop ≤ 0.05, correlation ≥ 0.90 and |ΔAUC| ≤ 0.02.
-- An earlier 80-row check gave AUC 0.695 and then 0.632 on the same file. At 80 rows the AUC noise is about ±0.06, so the check now uses 1,000 rows (about 2 minutes on an idle 8-core CPU).
-
-### Deviations from the brief (and why)
-
-- **Task (a) size: 11,511 filings, not ~60k.** The sample was cut to 30k to halve download and GPU time. Training ran on the 11,511 sampled filings whose text had finished downloading by then (8,582 train / 738 val / 2,191 test). More data would mostly help the rare classes (2.03, 9.01-only), which is exactly where DistilBERT lost to TF-IDF.
-- **Retraining every 3 years**, not every year (the brief allows 2 or 3), to keep GPU time bounded.
-- **The ONNX export runs locally from Kaggle-trained weights**, not inside the kernel, for the int8 accuracy reason above. Training itself stays on the GPU.
-
-### Phase 2: model upload
-
-The two int8 models and the tokenizer live in the private HF repo `k21december/filing-intel-models`, uploaded with `python -m ml.upload_hf` (HF API, not git). `results/phase2/models_manifest.json` records each file's SHA-256 and size and sets `hf_uploaded: true`. The online gate re-reads the remote LFS hashes and checks that the repo is still private. The first attempt failed with a 403 because the token was read-only; a write-scoped token fixed it, with no retraining.
-
-### Gate: `scripts/check_phase2.sh`
-
-`--offline` runs the Phase 1 gate (offline) and pytest. It then recomputes `metrics.json` from the committed per-row CSVs (tolerance 1e-6, including XGBoost on the same rows from `p_model`), re-hashes the inputs and re-checks leakage on every row. It also checks the fold manifest, that all task (a) classes are present and that the int8 agreement thresholds hold, and runs a secret scan. The default (online) mode also verifies the private HF repo. `--self-test` plants four breaks: a source release at exactly `cutoff_ts`, a fold that trains on its own year, the AUC nudged by 1e-4, and an unmasked `Item 2.02`. It passes only if all four are caught.
+**Gate:** `scripts/check_phase2.sh`. Offline: Phase 1 offline gate, pytest, recompute `metrics.json` from per-row CSVs to 1e-6, re-hash inputs, leakage on every row, fold manifest, int8 agreement thresholds, secret scan. Online also checks the HF repo is private and its hashes match.
 
 ```
-python -m ml.metrics            # recompute results/phase2/metrics.json from per-row predictions
-python -m ml.onnx_check         # int8 vs GPU agreement, 1,000 rows/task
+python -m ml.metrics            # recompute results/phase2/metrics.json
+python -m ml.onnx_check         # int8 vs GPU agreement
 python -m ml.upload_hf          # needs a write-scoped HF_TOKEN
-bash scripts/check_phase2.sh --offline   # or no flag for the online check
+bash scripts/check_phase2.sh --offline
 ```
 
 ## Phase 3: CUDA cosine top-k kernel
 
-The question it answers: *which past 8-Ks read most like this one?* Given L2-normalised filing embeddings `X [N, D]` (fp16 or fp32) and queries `Q [M, D]`, `filing_topk.cosine_topk(Q, X, k)` returns the top-k scores and corpus indices per query (k <= 64). It is an offline retrieval tool. It is **not** on the Lambda path: Lambda has no GPU, and the Phase 5 latency number does not include retrieval.
+**What:** `filing_topk.cosine_topk(Q, X, k)` returns the top-k cosine neighbours of each query over L2-normalised filing embeddings (fp16 or fp32, k up to 64). It answers "which past 8-Ks read most like this one?" It is an offline tool, **not** on the Lambda path (Lambda has no GPU).
 
-### Kernel design (`cuda/topk_cosine.cu`)
+**Design choices, and why**
+- Three kernels in `cuda/topk_cosine.cu`: row normalisation, a tiled kernel that keeps a small query group in shared memory, reads 4 corpus rows at a time with vector loads, reduces with warp shuffles and keeps a sorted top-k per tile, then a merge kernel. The point of fusing is that the N x M score matrix never touches global memory.
+- Ties are ordered by smaller corpus index everywhere, so results are deterministic and comparable with the CPU reference.
+- Usefulness check: precision@10 of event-type agreement for test 8-Ks against the train corpus, versus a chance baseline (`results/phase3/neighbors.json`). Caveat: the embeddings come from the task (a) classifier, so some agreement is built in.
+- Honest benchmark result (`results/phase3/bench.json`, plot in `bench.png`): the kernel wins for a single query at small k, where the job is memory-bound. torch (cuBLAS tensor-core GEMM + `torch.topk`) wins for batches, and k=64 is the kernel's weak spot. A tensor-core GEMM with a fused top-k epilogue is the next step, not built.
 
-Three kernels, launched by `cuda/binding.cpp` (a `torch.utils.cpp_extension` wrapper):
-
-1. **`l2_normalize_kernel`**: one warp per row, fp32 math, same `max(norm, 1e-12)` eps as `torch.nn.functional.normalize`. Queries are normalised on every call; the corpus is expected to be normalised once up front.
-2. **`tile_topk_kernel`**: grid = (corpus tile, query group). A block keeps a small group of queries (QB = 8/4/2/1, picked to fit 48 KB of shared memory) in shared memory. Each of the 4 warps takes 4 consecutive corpus rows at a time and reads them with 4-wide vector loads (`2 x half2` for fp16, `float4` for fp32), so each query value read from shared memory is reused for 4 rows. The QB x 4 partial dot products are reduced with `__shfl_xor_sync`. Lane `qb` then inserts the 4 scores into a sorted top-k list in shared memory owned by (warp, query). At the end of the tile the 4 warp lists for each query are merged into one list per tile.
-3. **`merge_topk_kernel`**: one block per query, k rounds of block-wide argmax over the heads of the per-tile lists (each already sorted), giving the final top-k.
-
-The point of fusing: the N x M score matrix never goes to global memory. Only `tiles x k` candidates per query do.
-
-Edge cases: N not a multiple of the tile size (the last tile is ragged and bounds-checked); `k > N` (clamped, returns `min(k, N)` columns, where `torch.topk` would raise); D not a multiple of 4 or a misaligned X (falls back to scalar loads); bad shapes/dtypes/devices raise `ValueError` in `cuda/filing_topk.py` before anything launches. **Tie order:** equal scores are ordered by smaller corpus index first, everywhere (warp insertion is strict and rows arrive in ascending order; both merges compare `(score desc, index asc)`). The numpy CPU reference in the same file uses the same order.
-
-### Local compile (no GPU here)
-
-`scripts/compile_cuda.sh` compiles the `.cu` to PTX and cubin for `sm_75` (T4) and `sm_80` (A100) with `-Xptxas -v`. **Deviation from the plan:** the plan said to pip-install `nvidia-cuda-nvcc-cu12`. That wheel ships `ptxas` but not the `nvcc` driver, so it cannot compile a `.cu`. And CUDA 12.x headers fail against this box's glibc 2.41 (Debian 13). `scripts/install_nvcc.sh` therefore downloads pinned CUDA 13.2 `.deb`s from NVIDIA's debian13 repo, checks each SHA-256 against the repo's `Packages` index, and unpacks them into `~/tools/cuda-13.2` with `dpkg -x` (no root, no apt sources changed). CUDA 13 still targets sm_75 and sm_80.
-
-### Kaggle run (`cuda/kaggle/`)
-
-`cuda/kaggle/push.sh kernel` renders `run_kaggle.py` with the exact bytes of the kernel sources embedded, so the SHA-256 the run reports is the hash of what it compiled, and pushes a private GPU kernel. That kernel mounts the Phase 2 embeddings, builds the extension with `load_inline` and writes three JSONs. `push.sh wait` polls with a time limit and `push.sh output` downloads them into `results/phase3/`. Every JSON carries `cu_sha256`, the GPU name and the torch/CUDA versions. The gate rejects results whose hash does not match the current `.cu`.
-
-**Correctness** (`results/phase3/correctness.json`): every combination of N in {1e3, 1e4, 1e5, 1e6}, D in {384, 768}, k in {1, 10, 64}, M in {1, 64, 1024}, in fp16 and fp32, plus the real embeddings (8,582 train rows x 2,191 test queries) and planted-tie cases: 158 cases, all pass on a Tesla T4. The reference is torch `normalize(Q) @ X.T` then `torch.topk`. A row passes if the index sets match exactly, or if they differ only among scores within 1e-3 (fp16) / 1e-5 (fp32) of the k-th score. Max abs score error is recorded per case; the worst over all 158 is 2.7e-7.
-
-**Benchmark** (`results/phase3/bench.json`, rendered by `python scripts/plot_bench.py` into `results/phase3/bench.png` and the table below): fp16 corpus, CUDA events, 10 warm-up + 50 timed runs, median and p95 ms. All three methods include query normalisation. Baselines are torch (fp16 cuBLAS GEMM + `torch.topk`) and faiss-gpu 1.14.1 `GpuIndexFlatIP` with fp16 storage (it installed on Kaggle).
-
-Where each one wins, honestly:
-- **One query (M=1), k<=10: the kernel wins**, 1.37x to 3.1x faster than torch at every N, e.g. 6.4 ms vs 13.4 ms over 1M x 768. With one query the job is memory-bound. The kernel streams X once and keeps the top-k on chip; torch writes an N-length score vector and then runs a separate top-k pass over it.
-- **Batches (M=64, M=1024): torch wins, by 4-9x at N >= 100k.** cuBLAS turns a batch into a tensor-core GEMM. My kernel does dot products on CUDA cores with shuffle reductions, so at large M it is compute-bound and far behind. A tiled tensor-core (WMMA) GEMM with a fused top-k epilogue would be the next step; I did not build it.
-- **k=64 is the kernel's weak spot.** Insertion into a sorted list costs O(k) per accepted candidate, and with 64 slots most candidates get accepted early in each tile. torch's top-k does not care much about k.
-- faiss sits between the two for batches and is close to torch for M=1.
+Full benchmark (fp16 corpus, CUDA events, 10 warm-up + 50 timed runs; written by `python scripts/plot_bench.py` from `bench.json`):
 
 <!-- phase3-bench-table:start -->
 | N | D | M | k | ours median ms | ours p95 ms | torch median ms | torch p95 ms | faiss median ms | faiss p95 ms | torch / ours |
@@ -256,115 +308,114 @@ Where each one wins, honestly:
 | 1,000,000 | 768 | 1024 | 64 | 1415.214 | 1428.729 | 155.017 | 156.550 | 507.176 | 508.919 | 0.11x |
 <!-- phase3-bench-table:end -->
 
-### Neighbours (`scripts/neighbors.py`, `results/phase3/neighbors.json`)
+**Deviations from the brief**
+- No local GPU, so the kernel is compiled locally to PTX/cubin for sm_75 and sm_80 and run only on Kaggle. The `nvidia-cuda-nvcc-cu12` wheel has no `nvcc` driver and CUDA 12 headers fail on this box's glibc, so `scripts/install_nvcc.sh` unpacks pinned, hash-checked CUDA 13.2 packages instead. The gate needs `g++`.
 
-Run in the same Kaggle kernel: every task (a) test 8-K (2,191) is a query against the train-split corpus (8,582), k=10, using the kernel. **Precision@10** (share of the 10 neighbours with the query's event type) is **0.928**, against a chance baseline of **0.334** (the sum of squared class shares on the train split, the expected agreement for random neighbours). Torch gives the same 0.928, and 99.86% of neighbour sets are identical to torch's; the rest differ only on ties. Weak classes are 2.03 (0.157) and 9.01-only (0.363), the same small classes that hurt the Phase 2 classifier. Caveat: the embeddings come from the task (a) classifier fine-tuned on these train labels, so high event-type agreement is partly built in. This shows the kernel retrieves sensible neighbours; it does not prove the embeddings are good general-purpose filing representations.
-
-### Gate: `scripts/check_phase3.sh`
-
-Runs `check_phase2.sh --offline` first, then: `compile_cuda.sh` for sm_75 and sm_80, pytest (CPU reference and argument validation, no GPU), all correctness cases pass and cover the full grid, `cu_sha256` in all three JSONs equals `sha256(cuda/topk_cosine.cu)`, bench rows have median and p95 and a GPU name, the README table above matches `bench.json` character for character, `neighbors.json` has precision@10 and baseline, and a secret scan. `--offline` skips the Kaggle status call. `--self-test` plants a `.cu` edit after the run, a correctness case with mismatched indices, a changed README table cell and a `.cu` with a syntax error, and passes only if all four are caught.
+**Gate:** `scripts/check_phase3.sh`. Phase 2 offline gate, compile for sm_75 and sm_80, pytest (CPU reference, argument checks), all correctness cases pass on the full grid, every result JSON carries the SHA-256 of the current `.cu`, the benchmark table matches `bench.json`, precision@10 present, secret scan.
 
 ```
-bash scripts/compile_cuda.sh               # PTX + cubin for sm_75/sm_80, no GPU needed
+bash scripts/compile_cuda.sh
 bash cuda/kaggle/push.sh kernel && bash cuda/kaggle/push.sh wait && bash cuda/kaggle/push.sh output
-python scripts/plot_bench.py               # bench.png + README table from bench.json
+python scripts/plot_bench.py
 bash scripts/check_phase3.sh --offline
 ```
 
-
 ## Phase 4: Snowflake load and dbt marts
 
-### Pipeline
+**What:** `ml/load_snowflake.py` loads one table, `RAW.SCORED_FILINGS`, from three sources: Phase 2 backtest predictions, the scored local stream (`ml/score_raw.py` over S3 `raw/`), and the Lambda's `scored/` rows. dbt builds `stg_scored_filings` (view), then the marts `filing_events`, `signal_thresholds` and `daily_signals`, with dbt tests. Marts are exported to `results/dbt/`. Row counts are in `results/phase4/load.json`.
+
+**Design choices, and why**
+- **Batch loads only.** A per-minute insert from Lambda would keep the warehouse awake around the clock and burn the credit monitor in under a day. Scored rows land in S3 and one `write_pandas` overwrite pushes them; reruns are idempotent.
+- **One scoring module** (`ml/scoring.py`) used locally and in Lambda. 8-Ks get `event_type` from model (a); only 8-Ks with Item 2.02 get `eps_up_prob` from model (b); 10-Qs get `event_type='10-Q'` and NULL `eps_up_prob`, because neither model saw 10-Qs. Unit-tested in `tests/test_scoring.py`.
+- **No in-sample rows:** task (a) train predictions are left out of RAW, because they would look better than the model really is.
+- **No look-ahead in signals:** `signal_thresholds` for year Y uses only filings accepted in year Y-1. `daily_signals` gives +1/-1/0 per ET date and ticker from those prior-year 20th/80th percentiles. A dbt test enforces prior-year-only.
+- **Independent recompute:** `scripts/recompute_daily_signals.py` rebuilds `daily_signals` in pandas from `filing_events.csv` and must match the export byte for byte.
+- `dbt/profiles.yml` uses only `env_var()` and key-pair auth; the gate rejects literals.
+
+**Deviations from the brief**
+- FI_WH is an ADAPTIVE warehouse, not a standard XSMALL. It can't be suspended, so `scripts/sf_credits.py --suspend` accepts `ADAPTIVE_IDLE` (0 running, 0 queued). FI_MON is still attached. Credit readings are in `results/phase4/credits.json` and the results table.
+
+**Gate:** `scripts/check_phase4.sh`. Phase 3 offline gate, pytest (scoring rules), `run_results.json` with 0 failures and at least 10 tests, `filing_events.csv` rows equal `load.json` after dedupe, pandas recompute equals `daily_signals.csv`, no literals in `profiles.yml`, credits at most 8, secret scan. Online also runs the credit check, `dbt test`, and confirms FI_WH idle.
 
 ```
-results/phase2 predictions ─┐
-S3 raw/ (stream, 200 objs) ─┼─ ml/score_raw.py ─┐
-S3 scored/ (Phase 5 Lambda) ┘                   ├─ ml/load_snowflake.py ─► RAW.SCORED_FILINGS
-                                                 │   (one write_pandas, overwrite)
-dbt (ANALYTICS): stg_scored_filings (view) ─► filing_events, signal_thresholds, daily_signals (tables)
-                 └─ scripts/export_dbt.py ─► results/dbt/*.csv, run_results.json, results/phase4/credits.json
-```
-
-`bash scripts/phase4_build.sh` runs all of it: cost guard, credit check, load, credit check, `dbt build`, export, then FI_WH idle check.
-
-### Scoring live filings (`ml/scoring.py`, `ml/score_raw.py`)
-
-- `score(text, form, items)` runs the Phase 2 int8 ONNX models with onnxruntime + tokenizers (no torch). The item headers get masked exactly as in Phase 2, through the same `ml.masking` functions. Rules, unit-tested in `tests/test_scoring.py`: an 8-K/8-K/A gets `event_type` from model (a). It gets `eps_up_prob` from model (b) only if its items include 2.02, and the value means P(next reported quarter has YoY diluted EPS up). A 10-Q/10-Q/A gets `event_type='10-Q'` and a NULL `eps_up_prob`, because neither model was trained on 10-Qs.
-- `score_raw.py` reads every object left under `s3://filing-intel-38d1bbd7/raw/`. There were **200** (155 8-K, 5 8-K/A, 40 10-Q), and 10 of them had Item 2.02. The stream stored only document text, so item codes come from each filing's EDGAR `.hdr.sgml` header, fetched through the shared 8 req/s limiter. Tickers come from SEC `company_tickers.json`, which costs one request. The output is committed as `results/phase4/stream_scored.csv.gz` because the raw objects expire after 30 days.
-- Models load from `FI_MODEL_DIR` (default `data/models`, the local int8 export). Each file is checked against the SHA-256 in `results/phase2/models_manifest.json`, the same hashes the HF copies have. Without `FI_MODEL_DIR`, `scoring.py` downloads from the private HF repo.
-
-### What goes into RAW (`ml/load_snowflake.py`, counts in `results/phase4/load.json`)
-
-- **backtest (20,925 rows):** task (a) val/test predictions outer-joined on accession with task (b) predictions. Task (a) train rows are left out because their predictions are in-sample and would look better than the model really is. For (b), the accession is the source press release, not the cutoff filing. A release can feed two quarters when the company skipped one, so RAW holds 99 repeat accessions. Staging keeps the earliest `period_end`, which is the "next quarter" the model was actually asked about.
-- **stream (200 rows):** from `stream_scored.csv.gz`. **lambda:** any `scored/*.jsonl.gz` in S3. There are none yet; Phase 5 writes them.
-- `event_type` is model (a)'s prediction when one exists. Most (b) releases are outside the (a) sample, so for those it is the type the filing header's items give, and `EVENT_TYPE_SOURCE` says which. `EVENT_PROBS` is NULL for backtest rows because Phase 2 saved only the argmax.
-- RAW keeps timestamps as ISO-8601 UTC strings, as delivered; staging does the typing. Overwrite makes reruns idempotent. The script checks `COUNT(*)` and `COUNT(DISTINCT accession)` in Snowflake against the frame it just wrote.
-
-### dbt (`dbt/`, dbt-core 1.12.8 + dbt-snowflake 1.12.6)
-
-- `profiles.yml` lives in the repo and uses only `env_var()` and `private_key_path`. The gate rejects any literal account or user.
-- `stg_scored_filings` (view): casts types, parses UTC timestamps, normalizes form (`8-K_A` → `8-K/A`), derives the ET accepted date, and dedupes on accession.
-- `filing_events` (table): one row per filing. `eps_up_decile` runs 1..10 within `test_year`, with ties broken by accession so reruns are stable. Label hit rate climbs from 0.436 in decile 1 to 0.764 in decile 10 (`filing_events.csv`, mean `eps_up_label` by decile).
-- `signal_thresholds` (table): for each calendar year Y, the 20th/80th percentiles of `eps_up_prob` over filings accepted (ET) in year **Y-1 only**. Using the calendar year of acceptance, rather than `test_year`, guarantees no row's threshold saw anything from its own year. The first year (2014) has no thresholds, and its signal is 0.
-- `daily_signals` (table): one row per ET accepted date × ticker. It has `n_filings`, max and mean `eps_up_prob` over non-NULL rows (NULL on days without a 2.02 release), and the dominant event type (most filings; ties go to the smallest code). `signal` is +1 if the mean ≥ prior-year p80, −1 if ≤ p20, otherwise 0. Result: 4,219 days at +1, 4,389 at −1, 12,371 at 0.
-- 22 tests: unique/not_null on keys, `accepted_values` for form, event_type, decile and signal, `relationships` from daily_signals.ticker to filing_events, and 4 singular tests. Those check that thresholds use prior-year data only, that RAW distinct accessions = staging rows = mart rows, that (date, ticker) is unique, and that `eps_up_prob` appears only on 8-Ks with Item 2.02.
-- `scripts/recompute_daily_signals.py` rebuilds `daily_signals` in pandas from `filing_events.csv` alone. It re-derives the ET dates and computes the percentiles with linear interpolation, which matches `PERCENTILE_CONT`. Its CSV text must equal the export byte for byte.
-
-### Deviations from the brief (and why)
-
-- **FI_WH is an ADAPTIVE warehouse**, not the XSMALL standard warehouse the brief describes. Snowflake rejects `ALTER WAREHOUSE FI_WH SUSPEND` on it ("Command not supported on an Adaptive Warehouse") because adaptive warehouses have no suspended state and bill per query. `scripts/sf_credits.py --suspend` still tries SUSPEND. For an adaptive warehouse it then checks `SHOW WAREHOUSES` for 0 running and 0 queued queries and reports `ADAPTIVE_IDLE`. The gate accepts SUSPENDED or ADAPTIVE_IDLE. FI_MON is still attached to it.
-- **Credits:** FI_MON read 0.02 before Phase 4 and 0.06 after both builds (`results/phase4/credits.json`). Snowflake updates the monitor with a lag, so this number can creep up a little later.
-- dbt is installed into the same `.venv`. Its pins resolve alongside snowflake-connector 5.4.0, so a second venv wasn't needed.
-
-### Gate: `scripts/check_phase4.sh`
-
-Runs `check_phase3.sh --offline` first, then: pytest, with the 10-Q and non-2.02 8-K scoring rules required to pass; `run_results.json` with 0 failures/errors and ≥ 10 tests; `filing_events.csv` rows = `load.json` rows after dedupe, unique accessions, and NULL `eps_up_prob` on every 10-Q; the pandas recompute equal to `daily_signals.csv`; `profiles.yml` free of literals; credits ≤ 8; and a secret scan. Online mode (the default) also runs the credit check, then `dbt test`, then confirms FI_WH is suspended or idle. `--offline` skips Snowflake. `--self-test` plants a 10-Q with an `eps_up_prob`, a duplicate accession, a `daily_signals` mean off by 1e-6, a `run_results.json` with one failed test and a hardcoded account in `profiles.yml`, and passes only if all five are caught.
-
-```
-bash scripts/phase4_build.sh            # load + dbt build + export (SKIP_LOAD=1 to reuse RAW)
+bash scripts/phase4_build.sh            # cost guard, credits, load, dbt build, export (SKIP_LOAD=1 reuses RAW)
 python scripts/recompute_daily_signals.py
-bash scripts/check_phase4.sh            # --offline / --self-test
+bash scripts/check_phase4.sh --offline
 ```
 
-## Phase 5: Lambda scorer and EDGAR-to-scored-row latency
+## Phase 5: Lambda scorer and latency
+
+**What:** a container Lambda `filing-intel-scorer` (1536 MB, 60 s timeout), fired once a minute by EventBridge rule `filing-intel-schedule` only during one bounded window. Each run polls the EDGAR feed, fetches header and text, scores with the int8 ONNX models and writes one gzip JSON row per filing to `s3://filing-intel-38d1bbd7/scored/`. Latency per filing is `scored_ts - edgar_accepted_ts`; median and p95 are in the results table (`results/phase5/latency.json`, rows in `latency_rows.csv`).
+
+**Design choices, and why**
+- **The Lambda polls EDGAR itself.** Redpanda runs on this laptop and Lambda can't reach it without a tunnel or an always-on host. Both use the same `stream/edgar_feed.py`.
+- **No torch in Lambda.** ONNX Runtime + `tokenizers` only, same `ml/scoring.py` as Phase 4. `scripts/lambda_local.py parity` runs the image under the Lambda runtime emulator and compares 3 fixture filings with local scoring (`results/phase5/parity.json`).
+- **Models baked into the image**, downloaded at build time with `HF_TOKEN` as a BuildKit secret mount (never in a layer or the Lambda env) and hash-checked against the Phase 2 manifest. Downloading at cold start would add seconds and put the token in the env.
+- **1536 MB from a local benchmark** (`results/phase5/memory_bench.json`): it buys most of the speedup; 2048 MB costs a third more GB-seconds for little gain. ONNX Runtime pinned to 1 thread.
+- **Immutable image tags** (git SHA + build-context hash); the deploy deletes every other image and checks the Lambda runs the pushed digest (`results/phase5/deploy.json`).
+- **Caps per invocation** (25 filings, no new filing with under 20 s left), **overlap-safe writes** (`IfNoneMatch='*'`), and state in one S3 object (no DynamoDB).
+- **AWS-bounded window.** The rule's cron has a year field and covers one weekday (2026-12-22, 13:00-23:59 UTC), and the Lambda's `DEADLINE_UTC` makes it disable its own rule. Nothing on this box has to stay alive for the spend to stop.
+
+**What latency includes:** EDGAR's delay before the feed lists the filing, up to 60 s waiting for the next tick (the poll gap, `fetched_ts - feed_updated_ts`), queueing inside the invocation, any cold start, SEC fetches and scoring. It excludes the S3 PUT, the batch Snowflake load, and filings accepted before the window started (counted as `excluded_accepted_outside_window`).
+
+**Deviations from the brief**
+- The image is 415 MB in ECR, over the 400 MB target, because the int8 models keep fp32 embeddings for accuracy. Fixing it means re-quantizing and redoing the Phase 2 checks for 15 MB that change neither cost nor cold start much.
+- The window is bounded in AWS (dated cron + `DEADLINE_UTC`), not by the local watchdog `scripts/latency_window.sh`, and runs a fixed window instead of "until 100 filings or 24 h". The first watchdog was killed by the build engine as a leftover process before the window began, so a local process can't be trusted to stop spend. `scripts/window_close.sh` disables the rule again, confirms DISABLED and records the window end.
+
+**Gate:** `scripts/check_phase5.sh`. Phase 4 offline gate, pytest, at least 50 latency rows, median/p95 recomputed from `latency_rows.csv` to 1e-6, every row scored after acceptance and accepted inside the window, deploy/parity sanity, secret scan. Online also checks the rule is DISABLED, ECR holds exactly one image, and the Lambda runs that digest.
 
 ```
-EventBridge cron(* 13-23 22 12 ? 2026) ──► Lambda filing-intel-scorer (container, 1536 MB, 60 s timeout)
-   (fires every minute, only  ├─ DEADLINE_UTC passed? -> disable own rule, return
-    inside the window)        ├─ state/seen.json (S3)  ── accessions already handled
-                             ├─ stream/edgar_feed.py  ── 8-K + 10-Q current feeds, 8 req/s bucket
-                             ├─ .hdr.sgml + text      ── ACCEPTANCE-DATETIME ET -> UTC
-                             ├─ ml/scoring.py         ── int8 ONNX, same rules as Phase 4
-                             └─► s3://filing-intel-38d1bbd7/scored/yyyy/mm/dd/{accession}.json.gz
-local box, after the window: scripts/window_close.sh confirms DISABLED, writes .state/window_done
+bash scripts/lambda_deploy.sh            # build, RIE parity, push, terraform apply, prune images
+bash scripts/window_close.sh             # disable rule, confirm, write .state/window_done
+export AWS_DEFAULT_REGION=$AWS_REGION    # pinned botocore reads only this
+python scripts/latency_report.py
+bash scripts/check_phase5.sh --offline
 ```
 
-**Reproducing it:** export `AWS_DEFAULT_REGION=$AWS_REGION` before running `scripts/latency_report.py`. The pinned botocore (1.45.5) reads only `AWS_DEFAULT_REGION` and fails with `NoRegionError` otherwise. The Phase 3 gate, which every later gate calls, also needs `g++` (Debian `g++-14` 14.2.0-19) so nvcc can compile the kernel.
+## Limitations
 
-### Design choices, and why
+- **Latency is mostly the poll gap.** The Lambda polls every 60 s, so up to 60 s of every number is waiting for the next tick, and the poll gap is most of the median (see the results table). A push feed or a shorter poll would cut it; the model itself is fast.
+- **The text model did not beat XGBoost on EPS direction.** Its AUC is lower than XGBoost's on the same rows and the DeLong 95% CI for the difference is entirely below zero. Late fusion of the two was not significantly better than XGBoost alone. See the results table and `results/phase2/metrics.json`.
+- **Task (a) DistilBERT macro-F1 is below the TF-IDF baseline.** Accuracy is about the same; the gap comes from rare classes with only a handful of test rows.
+- **GPU numbers are Kaggle T4 only.** There is no local GPU; nothing was measured on other cards.
+- **Lambda latency comes from one weekday window of about 11 hours**, not weeks of traffic.
+- **Snowflake trial ends around 2027-01-13.** The dbt results are exported to `results/dbt/` (`filing_events.csv`, `daily_signals.csv`, `run_results.json`), so the repo keeps its evidence after the account goes away.
+- **ECR image is 415 MB**, over the 400 MB target (see Phase 5).
 
-- **The Lambda polls EDGAR itself** (PLAN.md decision): Redpanda runs on this laptop, and Lambda can't reach it without a tunnel or an always-on host. Both paths use the same `stream/edgar_feed.py`, copied into the image at build time, so the feed is parsed one way.
-- **Scored rows only.** The Lambda writes one gzip JSON row per filing to `scored/` and never writes `raw/`. The local stream owns `raw/`, and the Lambda needs only the score and its timestamps. Each row holds accession, cik, form, items, `edgar_accepted_ts`, `feed_updated_ts`, `fetched_ts`, `scored_ts`, event type and probabilities, `eps_up_prob`, and both model SHA-256s.
-- **Same scoring code as Phase 4.** `ml/scoring.py` goes into the image unchanged. Model (b) runs only on 8-Ks with Item 2.02, 10-Qs get no model score, and there's no torch, only onnxruntime + tokenizers. `scripts/lambda_local.py parity` runs the built image under the Lambda runtime interface emulator and scores 3 fixture filings (an 8-K 2.02, an 8-K 1.01 and a 10-Q). It compares them with `ml/scoring.py` run locally. Max abs diff 0.0, tolerance 1e-6 (`results/phase5/parity.json`).
-- **Models baked into the image.** A build stage downloads them from the private HF repo, and `HF_TOKEN` comes in as a BuildKit secret mount, so it never lands in a layer or an ENV. The SHA-256 of every file is checked against the Phase 2 manifest. The token-holding stage is never pushed. Downloading at cold start would add seconds and put the token in the Lambda env.
-- **Immutable tags.** The tag is the git SHA plus a hash of the build context. The deploy script pushes it, points Terraform at it, deletes every other image in the repo, and checks that the Lambda's resolved digest equals the pushed one (`results/phase5/deploy.json`).
-- **Memory 1536 MB, from a local benchmark** (`results/phase5/memory_bench.json`, RIE with `--cpus = memory/1769` to mimic Lambda's CPU share). Warm scoring of one 8-K 2.02 took 632 ms at 1024 MB, 404 ms at 1536 MB and 310 ms at 2048 MB, with peak memory about 480 MB. 1536 MB buys most of the speedup. 2048 MB would cost 33% more GB-seconds for 94 ms. ONNX Runtime is pinned to 1 thread because Lambda's fractional vCPU made extra threads slower.
-- **Caps per invocation:** at most 25 filings, and no new filing is started with under 20 s left (timeout 60 s). The leftovers are picked up on the next tick, oldest first. A 403/429 that survives edgar_feed's 1+2+4 s backoff ends the invocation instead of retrying in a loop. A filing that keeps failing is marked seen after 3 tries, so it can't loop forever.
-- **Overlap-safe writes.** Scored objects are written with `IfNoneMatch='*'`. If two invocations overlap and pick up the same filing, the second write is rejected, and the first `scored_ts` stands.
-- **Off switches.** The rule's cron has a year field, so AWS stops firing it after 2026-12-22 23:59 UTC. That's the first switch, and it needs nothing on this box. (2) The Lambda's `DEADLINE_UTC` env var: past it, or when unset, the handler disables its own rule and returns. (3) `scripts/latency_window.sh` on this box: it enables the rule at the window start and disables it when ≥ 100 filings have been scored or the deadline passes, and also on SIGTERM, with the 72 h hard cap built in. It isn't used for the 2026-12-22 window; see the deviation below. The watchdog is tested under `env -i HOME=$HOME PATH=/usr/bin:/bin` with aws/terraform stubbed (`tests/test_latency_window.py`). Credentials come only from the environment it inherits, and nothing writes them anywhere.
-- **The window runs on a weekday, 08:00-16:00 ET.** That's when 8-K volume is high. Phase 5 code was finished on Monday 2026-12-21 at 18:00 ET, outside that window, so the image went out with the rule DISABLED, and the watchdog was armed for Tuesday 2026-12-22 08:00 ET (13:00 UTC).
+## Cost
 
-### What the latency number includes, and what it doesn't
+The last readings are in `results/phase6/final_spend.json`, written by `scripts/final_spend.sh` (it runs `scripts/cost_guard.sh` and `scripts/sf_credits.py`, and confirms the rule is DISABLED and ECR holds one image), and are shown in the results table.
 
-`latency_s = scored_ts - edgar_accepted_ts` for each filing.
+Guards: AWS stops at $5 total (`cost_guard.sh`, at most one Cost Explorer call per UTC day, since each call is billed); Snowflake stops above 8 credits (`sf_credits.py`, against the FI_MON monitor). AWS stays on the Free plan and uses only Lambda, S3, ECR, CloudWatch logs and EventBridge rules. Training, CUDA work and Kafka never touch AWS.
 
-- **Includes:** the delay before EDGAR's current feed lists the filing, then up to 60 s waiting for the next EventBridge tick (the poll gap, `fetched_ts - feed_updated_ts`, is reported separately), then queueing behind other filings in the same invocation (up to 25), any cold start, the header and text fetch from SEC, tokenization and ONNX scoring.
-- **Does not include:** the S3 PUT itself (`scored_ts` is taken just before it), the Snowflake load and dbt build, which run as batches (minutes to hours), and anything after EDGAR's acceptance stamp that EDGAR doesn't expose. The two clocks differ too: EDGAR stamps acceptance in whole seconds, ET; the Lambda stamps from AWS's NTP-synced clock.
-- **Excluded filings:** any filing accepted before the window started. Its latency measures backlog, not the pipeline. The count is reported as `excluded_accepted_outside_window`.
-- **Percentiles** use numpy's default linear interpolation. The gate recomputes median and p95 from `latency_rows.csv` in plain Python and requires them to match `latency.json` to 1e-6.
+## Checks
 
-### Deviations from the brief (and why)
+```
+bash scripts/check_all.sh      # or: make check-all
+```
 
-- **The image is 415 MB in ECR (compressed), over the 400 MB target.** The two int8 models are 139 MB each because Phase 2 kept the embeddings and LayerNorm in fp32 for accuracy (see the Phase 2 int8 notes). The Lambda base image is about 190 MB compressed, and our layers are pip packages (110 MB uncompressed, with onnxruntime's offline tooling and test suites stripped) plus the models. Getting under 400 MB would mean re-quantizing the embeddings and redoing the Phase 2 accuracy checks. That isn't worth it for 15 MB: it doesn't change cost, and the cold start is ~1 s of init.
-- **The window is bounded in AWS, not by the local watchdog, and runs 08:00-18:55 ET instead of "until 100 filings or 24 h".** The first watchdog was armed at 18:19 ET on 2026-12-21 but never reached the window. The build engine killed it as a leftover process at 19:14 ET (BUILDLOG.md), and its SIGTERM trap switched the rule off, which is what it's meant to do. A window that depends on a local process this box may kill can't be trusted. So the rule now uses `cron(* 13-23 22 12 ? 2026)` (every minute, 13:00-23:59 UTC on that one day) and was enabled ahead of time. Nothing fires before 13:00 UTC. `DEADLINE_UTC=2026-12-22T23:55:00Z` makes the 23:56 tick disable the rule, and after 23:59 the cron can never match again. The cost is that the run doesn't stop early once it has 100 filings. It's about 660 invocations, well inside the free tier, and far below the 72 h cap. `scripts/window_close.sh` (tested under `env -i`) disables the rule once more, checks DISABLED, and writes `.state/window_done` with end = min(now, deadline) for `latency_report.py`.
-- **No extra AWS services:** state lives in one S3 object (no DynamoDB) and there's no reserved concurrency (see Phase 1).
+This runs `check_phase1.sh` through `check_phase5.sh` with `--offline`, then `check_phase6.sh`. Every gate also supports `--offline` (committed artifacts and unit tests only, no AWS/Snowflake/Kaggle calls) and `--self-test` (plants known breaks in a temp copy and passes only if each one is caught). Each gate calls the previous one with `--offline` first.
+
+`check_phase6.sh` checks that:
+- the README numbers block equals a fresh render by `scripts/readme_numbers.py`,
+- every VERIFIED fact in `RESUME_FACTS.md` traces to its JSON key,
+- the README has a mermaid diagram and no unfinished-work markers,
+- a secret scan over the full git history is clean.
+
+Design notes for Phase 6:
+- **Numbers are generated, not typed.** `scripts/readme_numbers.py` holds one list of (label, file, key, writer script) and prints each value exactly as committed, so a rerun is byte-identical and a stale number fails the gate. List items are picked by their fields (`rows[N=1000000,k=10,...]`), not by position, so reordering a results file can't silently swap a number.
+- **RESUME_FACTS.md is machine-checked.** Each VERIFIED line cites `file:key` pairs and a check command; every standalone number in the claim must equal one of the cited values rounded to the digits printed (`97%` means value x 100). Form names like 8-K and anything in backticks are treated as names, not claims.
+- **`check_all.sh` is slow on purpose** (each gate re-runs its predecessors offline, so Phase 1 runs several times). It favours "each gate stands alone" over speed.
+
+## Teardown
+
+`make destroy` (`infra/destroy.sh`) removes the Lambda, schedule, ECR repo, log group and IAM role, empties `raw/` and `scored/`, and keeps the bucket unless `DESTROY_BUCKET=1`. It was tested once in Phase 1 (destroy, then recreate; `results/phase1/destroy_test.log`). It runs only when Krish asks, and was not run at the end of the project.
+
+## Next
+
+A RAG "ask questions about SEC filings" piece, built as a LangGraph multi-agent graph (router, retriever on the existing embeddings + CUDA top-k, analyst with citations, fact-checker, critic) and evaluated against single-pass RAG, is planned for after Phase 6 (see [CLAUDE.md](CLAUDE.md)). It is not built yet.
+
+## Links
+
+- [RESUME_FACTS.md](RESUME_FACTS.md): resume claims, VERIFIED or UNVERIFIED, each tied to a results key.
+- [PLAN.md](PLAN.md): architecture and design decisions.
