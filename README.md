@@ -4,6 +4,17 @@ filing-intel streams new SEC 8-K and 10-Q filings from EDGAR, stores their text,
 
 The plan, the full design-decision list and the engine choices are in [PLAN.md](PLAN.md). Resume-ready claims, each marked VERIFIED or UNVERIFIED, are in [RESUME_FACTS.md](RESUME_FACTS.md).
 
+Built by Krishaan Somwanshi.
+
+## Simulated vs real
+
+Nothing here is simulated in the sense of made-up data: every input is a real SEC filing and every run used real services. What differs is live versus historical, and what was not tested at all.
+
+- **Live, on real infrastructure**: a 5-minute run of the EDGAR stream through Redpanda into S3 (`results/phase1/stream_run.json`), and one weekday window of about 11 hours where the AWS Lambda scored new filings as EDGAR published them (`results/phase5/latency.json`). Spend readings are from the real AWS and Snowflake accounts (`results/phase6/final_spend.json`).
+- **Historical (backtest)**: model training and the walk-forward EPS-direction test ran on past filings on Kaggle T4 GPUs (`results/phase2/`). Most rows in Snowflake come from this backtest; the counts by source are in the results table (`results/phase4/load.json`).
+- **Measured on a GPU, but not in the live path**: the CUDA kernel was benchmarked on a Kaggle T4 (`results/phase3/`). The RAG eval ran its top-k on the kernel's CPU reference, and the logged calls were replayed through the kernel on a T4 afterwards (`results/phase7/rag_replay.json`).
+- **Not tested**: whether `daily_signals` makes money. No returns backtest was run; only AUC was measured (see RESUME_FACTS.md, UNVERIFIED).
+
 ## Architecture
 
 ```mermaid
