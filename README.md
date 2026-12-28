@@ -4,7 +4,7 @@ filing-intel streams new SEC 8-K and 10-Q filings from EDGAR, stores their text,
 
 The plan, the full design-decision list and the engine choices are in [PLAN.md](PLAN.md). Resume-ready claims, each marked VERIFIED or UNVERIFIED, are in [RESUME_FACTS.md](RESUME_FACTS.md).
 
-Built by Krishaan Somwanshi.
+Built by Krishaan Somwanshi. Planned Nov 2026, built from Dec 2026.
 
 ## Simulated vs real
 
